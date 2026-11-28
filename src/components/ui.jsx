@@ -26,6 +26,14 @@ export function Input({ className = '', ...props }) {
   return <input className={`min-h-11 w-full rounded-2xl border border-white/10 bg-ink/60 px-3.5 text-sm text-white outline-none transition placeholder:text-slate-500 focus:border-electric/70 focus:ring-2 focus:ring-electric/20 ${className}`} {...props} />
 }
 
+export function Select({ children, className = '', ...props }) {
+  return <select className={`min-h-11 w-full rounded-2xl border border-white/10 bg-ink/60 px-3.5 text-sm text-white outline-none focus:border-electric/70 ${className}`} {...props}>{children}</select>
+}
+
+export function Checkbox({ label, hint, ...props }) {
+  return <label className="flex items-start gap-3 rounded-2xl border border-white/10 bg-white/[.03] p-3 text-sm text-slate-200"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-[#7c9cff]" {...props} /><span><span className="font-medium">{label}</span>{hint && <span className="mt-0.5 block text-xs text-slate-500">{hint}</span>}</span></label>
+}
+
 export function Empty({ icon: Icon = CalendarDays, title, text }) {
   return <div className="grid place-items-center rounded-2xl border border-dashed border-white/10 py-10 text-center"><Icon className="mb-3 text-slate-600" size={28} /><div className="font-semibold text-slate-300">{title}</div><div className="mt-1 max-w-xs text-sm text-slate-500">{text}</div></div>
 }
