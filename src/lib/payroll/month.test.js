@@ -1,6 +1,6 @@
 // Run: node src/lib/payroll/month.test.js
 import assert from 'node:assert/strict'
-import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, employedInMonth, monthRange, summarizeAttendance } from './month.js'
+import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, employedInMonth, monthRange, pcbYearToDate, summarizeAttendance } from './month.js'
 import { keJson, kiraPayroll } from './payroll_engine.js'
 
 let passed = 0
@@ -73,6 +73,18 @@ test('end to end: attendance -> engine input -> payslip', () => {
   assert.equal(result.kadar.hrp, '12.50')
   assert.equal(result.pendapatan.ot_hari_biasa, '37.50') // 2h x 12.50 x 1.5
   assert.equal(result.pendapatan.tolak_upl, '86.67') // 2600 / 30
+})
+
+test('official PCB with year-to-date from earlier finalised months', () => {
+  // LHDN example: RM5,500, married spouse working (KA3), 3 children. Feb with January paid RM110.
+  const profile = { basic_salary: '5500', fixed_allowance: '0', working_hours_per_day: '8', marital_status: 'berkahwin', spouse_has_income: true, children_count: 3 }
+  const january = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'L' }, profile, month: '2025-01', uplDays: 0, adjustments: defaultAdjustments({ jam_ot_biasa: 0, jam_normal_hari_rehat: [], hari_kerja_cuti_umum: 0, jam_ot_cuti_umum: 0 }) })))
+  assert.equal(january.potongan_pekerja.pcb, '110.00')
+  const ytd = pcbYearToDate([{ result: january, gross_pay: january.pendapatan.gaji_kasar }])
+  assert.deepEqual(ytd, { y: 5500, k: 605, x: 110, z: 0 })
+  const february = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'L' }, profile, month: '2025-02', uplDays: 0, adjustments: defaultAdjustments({ jam_ot_biasa: 0, jam_normal_hari_rehat: [], hari_kerja_cuti_umum: 0, jam_ot_cuti_umum: 0 }), pcbYtd: ytd })))
+  assert.equal(february.pcb_butiran.k2, '279.00')
+  assert.equal(february.potongan_pekerja.pcb, '110.00')
 })
 
 console.log(`\n${passed} tests passed`)

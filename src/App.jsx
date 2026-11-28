@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, Banknote, Calculator, CalendarDays, FileText, LogOut, ShieldCheck, Users } from 'lucide-react'
+import { AlertCircle, ArrowRight, Banknote, Calculator, CalendarDays, LogOut, ShieldCheck, Users } from 'lucide-react'
 import { isSupabaseConfigured, loadAdminProfile, supabase } from './lib/supabase'
 import { Badge, Button, Card, Field, Input, Logo } from './components/ui'
 import SalaryProfiles from './components/SalaryProfiles'
@@ -45,7 +45,6 @@ const NAV = [
   { id: 'staff', label: 'Salary profiles', icon: Users },
   { id: 'runs', label: 'Payroll runs', icon: Calculator },
   { id: 'holidays', label: 'Public holidays', icon: CalendarDays },
-  { id: 'reports', label: 'Reports', icon: FileText, soon: true },
 ]
 
 function Overview({ staff, profiles, setActive }) {
@@ -59,7 +58,7 @@ function Overview({ staff, profiles, setActive }) {
       <Card><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Last payroll run</div><div className="mt-2 text-3xl font-black text-white">—</div><div className="mt-1 text-xs text-slate-500">Phase 3</div></Card>
     </div>
     <Card><h2 className="text-xl font-black text-white">Setup progress</h2><div className="mt-4 grid gap-2 text-sm">
-      {[['Admin-only login on payroll subdomain', true], ['Staff salary profiles (basic, allowances, EPF/SOCSO/tax details)', true], ['Monthly payroll run: OT from attendance, UPL deduction, EPF, SOCSO, EIS', true], ['PCB/MTD, payslip PDF and statutory reports', false]].map(([label, done]) => <div key={label} className="flex items-center gap-3 rounded-2xl bg-white/[.03] p-3"><Badge tone={done ? 'green' : 'neutral'}>{done ? 'Done' : 'Next'}</Badge><span className="text-slate-300">{label}</span></div>)}
+      {[['Admin-only login on payroll subdomain', true], ['Staff salary profiles (basic, allowances, EPF/SOCSO/tax details)', true], ['Monthly payroll run: OT from attendance, UPL deduction, EPF, SOCSO, EIS', true], ['PCB/MTD (LHDN 2026 method), payslip PDF and statutory reports', true]].map(([label, done]) => <div key={label} className="flex items-center gap-3 rounded-2xl bg-white/[.03] p-3"><Badge tone={done ? 'green' : 'neutral'}>{done ? 'Done' : 'Next'}</Badge><span className="text-slate-300">{label}</span></div>)}
     </div></Card>
   </div>
 }

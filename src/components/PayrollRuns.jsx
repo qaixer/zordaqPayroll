@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Calculator, Lock, Pencil, RefreshCw, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Calculator, Download, Lock, Pencil, Printer, RefreshCw, Trash2, X } from 'lucide-react'
+import { printPayslips } from '../lib/payroll/payslip.js'
+import { REPORTS, downloadCsv } from '../lib/payroll/reports.js'
 import { supabase } from '../lib/supabase'
 import { janaSlipTeks, keJson, kiraPayroll } from '../lib/payroll/payroll_engine.js'
-import { buildEngineInput, countUplDays, defaultAdjustments, employedInMonth, monthRange, summarizeAttendance } from '../lib/payroll/month.js'
+import { buildEngineInput, countUplDays, defaultAdjustments, employedInMonth, monthRange, pcbYearToDate, summarizeAttendance } from '../lib/payroll/month.js'
 import { Badge, Button, Card, Empty, Field, Input } from './ui'
 
 const rm = (value) => `RM ${Number(value || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -10,8 +12,8 @@ const monthLabel = (period) => new Date(`${period}T00:00:00Z`).toLocaleDateStrin
 const currentMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit' }).format(new Date())
 
 /** Runs the engine and shapes a payroll_items row. */
-function computeItem({ runId, person, profile, month, uplDays, summary, adjustments }) {
-  const inputs = buildEngineInput({ person, profile, month, uplDays, adjustments })
+function computeItem({ runId, person, profile, month, uplDays, summary, adjustments, pcbYtd }) {
+  const inputs = buildEngineInput({ person, profile, month, uplDays, adjustments, pcbYtd })
   const raw = kiraPayroll(inputs)
   const result = keJson(raw)
   return {
@@ -45,7 +47,7 @@ function ItemEditor({ item, person, profile, run, uplDays, onClose, onSaved }) {
   // A finalised payslip always shows the stored result, never a recalculation from today's profile.
   const preview = useMemo(() => {
     if (locked) return { row: item, slip: janaSlipTeks(item.result) }
-    return invalid ? null : computeItem({ runId: run.id, person, profile, month, uplDays, summary: item.attendance_summary, adjustments: parsed })
+    return invalid ? null : computeItem({ runId: run.id, person, profile, month, uplDays, summary: item.attendance_summary, adjustments: parsed, pcbYtd: item.inputs?.pcb_terkumpul })
   }, [locked, item, invalid, parsed, run.id, person, profile, month, uplDays])
   const update = (key) => (event) => setAdj((prev) => ({ ...prev, [key]: event.target.value }))
   const summary = item.attendance_summary || {}
@@ -77,6 +79,7 @@ function ItemEditor({ item, person, profile, run, uplDays, onClose, onSaved }) {
         <div className="grid content-start gap-3">
           <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap rounded-2xl border border-white/10 bg-ink/70 p-4 font-mono text-xs leading-relaxed text-slate-200">{preview ? preview.slip : '—'}</pre>
           {error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
+          <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.row, person, profile }], run.period); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
           {!locked && <div className="flex gap-2"><Button variant="secondary" className="flex-1" onClick={onClose}>Cancel</Button><Button className="flex-1" disabled={busy || !preview} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button></div>}
         </div>
       </div>
@@ -137,6 +140,16 @@ export default function PayrollRuns({ staff, profiles }) {
       const monthKey = run.period.slice(0, 7)
       const { attendance, leaves, holidays } = await loadMonthData(monthKey)
       const holidayDates = new Set(holidays.map((h) => h.holiday_date))
+      // PCB year-to-date: earlier FINALISED runs in the same calendar year.
+      const earlierRuns = runs.filter((r) => r.period.slice(0, 4) === monthKey.slice(0, 4) && r.period < run.period)
+      const finalisedIds = earlierRuns.filter((r) => r.status === 'finalised').map((r) => r.id)
+      let priorItems = []
+      if (finalisedIds.length) {
+        const { data: prior, error: priorError } = await supabase.from('payroll_items').select('staff_id, gross_pay, result').in('run_id', finalisedIds)
+        if (priorError) throw new Error(priorError.message)
+        priorItems = prior || []
+      }
+      const pendingDrafts = earlierRuns.filter((r) => r.status !== 'finalised').map((r) => monthLabel(r.period))
       const existing = Object.fromEntries(items.filter((i) => i.run_id === run.id).map((i) => [i.staff_id, i]))
       const skipped = []
       const rows = []
@@ -147,8 +160,10 @@ export default function PayrollRuns({ staff, profiles }) {
         if (person.is_active === false && !profile.date_left) { skipped.push(`${person.nickname || person.full_name}: inactive with no date left`); continue }
         const summary = summarizeAttendance(attendance.filter((a) => a.staff_id === person.id), { hoursPerDay: Number(profile.working_hours_per_day), holidayDates, month: monthKey })
         const adjustments = keepAdjustments && existing[person.id] ? existing[person.id].inputs.adjustments : defaultAdjustments(summary)
-        rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, monthKey), summary, adjustments }).row)
+        const pcbYtd = pcbYearToDate(priorItems.filter((p) => p.staff_id === person.id))
+        rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, monthKey), summary, adjustments, pcbYtd }).row)
       }
+      if (pendingDrafts.length) skipped.push(`PCB year-to-date ignores unfinalised earlier months (${pendingDrafts.join(', ')}); finalise them in order`)
       const staleIds = Object.values(existing).filter((i) => !rows.some((r) => r.staff_id === i.staff_id)).map((i) => i.id)
       if (staleIds.length) { const { error: delError } = await supabase.from('payroll_items').delete().in('id', staleIds); if (delError) throw new Error(delError.message) }
       if (rows.length) { const { error: upError } = await supabase.from('payroll_items').upsert(rows, { onConflict: 'run_id,staff_id' }); if (upError) throw new Error(upError.message) }
@@ -218,7 +233,13 @@ export default function PayrollRuns({ staff, profiles }) {
             <td className="py-3 text-right"><Button variant="secondary" className="min-h-9" onClick={() => setEditing(item)}><Pencil size={14} /> {locked ? 'View' : 'Review'}</Button></td></tr>
         })}</tbody></table>
         {!items.length && <Empty icon={Calculator} title="No payslips yet" text="Click Recalculate to compute this month." />}</div>
-      <p className="mt-4 text-xs text-slate-500">PCB is an estimate: confirm with the LHDN e-PCB calculator. PERKESO/SIP use the official perkeso.gov.my tables (pending your confirmation). Pay by the 7th of next month (s.19 Employment Act 1955).</p>
+      <p className="mt-4 text-xs text-slate-500">PCB follows the LHDN 2026 computerised method using year-to-date from earlier finalised months this year (no TP1 reliefs, zakat or previous-employer TP3 data yet). PERKESO/SIP use the official perkeso.gov.my tables (pending your confirmation). Pay by the 7th of next month (s.19 Employment Act 1955).</p>
+    </Card>}
+
+    {selected && items.length > 0 && <Card>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-black text-white">Payslips & reports</h2><p className="mt-1 text-sm text-slate-500">{locked ? 'Finalised figures.' : 'DRAFT figures: finalise before paying or submitting.'} CSV files are summaries for checking and keying into the KWSP, PERKESO and LHDN portals, not their official upload formats.</p></div>
+        <Button onClick={() => { const r = printPayslips(sorted.filter((i) => profiles[i.staff_id]).map((item) => ({ item, person: people[item.staff_id] || {}, profile: profiles[item.staff_id] })), selected.period); if (r.error) setError(r.error) }}><Printer size={16} /> Print all payslips</Button></div>
+      <div className="mt-5 flex flex-wrap gap-2">{Object.entries(REPORTS).map(([key, report]) => <Button key={key} variant="secondary" onClick={() => downloadCsv(`${selected.period.slice(0, 7)}-${key}${locked ? '' : '-DRAFT'}.csv`, report.build(items, people, profiles))}><Download size={15} /> {report.label}</Button>)}</div>
     </Card>}
 
     {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}

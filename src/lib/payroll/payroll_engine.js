@@ -8,6 +8,7 @@
 //   node payroll_cli.js --contoh
 import Decimal from 'decimal.js'
 import { JADUAL_PERKESO, JADUAL_SIP, SUMBER_JADUAL_PERKESO, SUMBER_JADUAL_SIP } from './jadual_perkeso_sip.js'
+import { kiraPcbLhdn } from './pcb_lhdn.js'
 
 export { JADUAL_PERKESO, JADUAL_SIP }
 
@@ -282,6 +283,12 @@ export function kiraPayroll(input) {
     kategori_perkeso = 1,
     status_perkahwinan = 'bujang',
     anak_layak_pelepasan = 0,
+    // PCB rasmi LHDN (pilihan). Jika `bulan` diberi, PCB dikira ikut Spesifikasi Berkomputer LHDN 2026.
+    bulan,
+    kategori_pcb,
+    pcb_terkumpul = {},
+    potongan_lp = 0,
+    zakat_bulan_ini = 0,
   } = input
 
   const amaran = []
@@ -379,8 +386,37 @@ export function kiraPayroll(input) {
       amaran.push(`Gaji berinsurans ${formatRm(gajiBerinsurans)} melebihi julat jadual contoh; caruman PERKESO/SIP tidak tepat.`)
     }
   }
-  const pcb = kiraPcbAnggaran(gajiKasar, kwspPekerja, status_perkahwinan, Number(anak_layak_pelepasan) || 0)
-  amaran.push('PCB ialah ANGGARAN. Sahkan dengan Kalkulator e-PCB LHDN sebelum dibayar.')
+  let pcb
+  let pcbButiran = null
+  if (bulan) {
+    // Saraan tambahan (Yt) = bonus/elaun tidak tetap + encashment cuti; selebihnya saraan biasa (Y1).
+    const saraanTambahan = bundar(elaunLain.plus(pelarasan.bayaranEncashmentAl))
+    const saraanBiasa = bundar(gajiKasar.minus(saraanTambahan))
+    let kwspBiasa = SIFAR
+    if (layak_kwsp) {
+      let gajiKwspBiasa = pelarasan.gajiPokokTerlaras.plus(elaunTetap)
+      if (CONFIG.KWSP_TERMASUK_OT) gajiKwspBiasa = gajiKwspBiasa.plus(jumlahOt)
+      kwspBiasa = kiraKwsp(bundar(gajiKwspBiasa))[1]
+    }
+    const kategori = kategori_pcb ?? (String(status_perkahwinan).toLowerCase() === 'berkahwin' ? 2 : 1)
+    const hasilPcb = kiraPcbLhdn({
+      bulan: Number(bulan),
+      y1: saraanBiasa,
+      k1Penuh: Decimal.min(kwspBiasa, kwspPekerja),
+      yt: saraanTambahan,
+      ktPenuh: max(SIFAR, kwspPekerja.minus(kwspBiasa)),
+      terkumpul: pcb_terkumpul,
+      kategori,
+      anak: Number(anak_layak_pelepasan) || 0,
+      lp: toDec(potongan_lp),
+      zakat: toDec(zakat_bulan_ini),
+    })
+    pcb = bundar(hasilPcb.pcb)
+    pcbButiran = keJson({ ...hasilPcb.butiran, pcb_biasa: hasilPcb.pcb_biasa, pcb_tambahan: hasilPcb.pcb_tambahan, terkumpul_baharu: hasilPcb.terkumpul_baharu })
+  } else {
+    pcb = kiraPcbAnggaran(gajiKasar, kwspPekerja, status_perkahwinan, Number(anak_layak_pelepasan) || 0)
+    amaran.push('PCB ialah ANGGARAN (tiada `bulan`). Beri `bulan` dan `pcb_terkumpul` untuk kiraan rasmi LHDN.')
+  }
 
   // --- Semakan potongan Seksyen 24 (tidak termasuk potongan berkanun) ---
   const hadPotongan = bundar(gajiKasar.mul(CONFIG.HAD_POTONGAN_PERATUS))
@@ -425,6 +461,8 @@ export function kiraPayroll(input) {
       jumlah: jumlahPotongan,
     },
     caruman_majikan: { kwsp: kwspMajikan, perkeso: perkesoMajikan, sip: sipMajikan },
+    pcb_butiran: pcbButiran,
+    asas_caruman: { kwsp: bundar(gajiKwsp), perkeso_sip: bundar(gajiBerinsurans) },
     gaji_bersih: gajiBersih,
   }
 }
@@ -459,7 +497,7 @@ export function janaSlipTeks(hasil) {
     baris('KWSP', d.kwsp),
     baris('PERKESO', d.perkeso),
     baris('SIP', d.sip),
-    baris('PCB (anggaran)', d.pcb),
+    baris(hasil.pcb_butiran ? 'PCB' : 'PCB (anggaran)', d.pcb),
     baris('Lain-lain', d.lain_lain),
     baris('JUMLAH POTONGAN', d.jumlah),
     '',

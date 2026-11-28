@@ -1,5 +1,6 @@
 // Monthly aggregation: turns workshop attendance + leave + salary profile into payroll engine input.
 // Pure functions (no Supabase) so they can be tested in isolation.
+import { kategoriPcb } from './pcb_lhdn.js'
 
 export const TIME_ZONE = 'Asia/Kuala_Lumpur'
 export const REST_DAY = 0 // Sunday (0 = Sunday ... 6 = Saturday)
@@ -121,10 +122,27 @@ export function defaultAdjustments(summary) {
   }
 }
 
+/**
+ * Year-to-date PCB values (ΣY, ΣK, X) from this staff member's earlier FINALISED payroll items
+ * in the same calendar year. Items must already be filtered to finalised runs.
+ */
+export function pcbYearToDate(priorItems) {
+  return priorItems.reduce((total, item) => {
+    const b = item.result?.pcb_butiran
+    const y = b ? Number(b.y1 || 0) + Number(b.yt || 0) : Number(item.gross_pay || 0)
+    const k = b ? Number(b.k1 || 0) + Number(b.kt || 0) : Number(item.result?.potongan_pekerja?.kwsp || 0)
+    const x = Number(item.result?.potongan_pekerja?.pcb || 0)
+    return { y: round2(total.y + y), k: round2(total.k + k), x: round2(total.x + x), z: 0 }
+  }, { y: 0, k: 0, x: 0, z: 0 })
+}
+
 /** Builds the payroll engine input for one staff member. */
-export function buildEngineInput({ person, profile, month, uplDays, adjustments }) {
+export function buildEngineInput({ person, profile, month, uplDays, adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 } }) {
   const { days } = monthRange(month)
   return {
+    bulan: Number(month.slice(5, 7)),
+    kategori_pcb: kategoriPcb(profile.marital_status, profile.spouse_has_income !== false, Number(profile.children_count || 0)),
+    pcb_terkumpul: pcbYtd,
     nama: person.full_name || person.nickname,
     gaji_pokok: Number(profile.basic_salary),
     jumlah_hari_bulan: days,
