@@ -16,6 +16,20 @@ export function monthRange(month) {
   return { period: `${year}-${pad(mon)}-01`, start: `${year}-${pad(mon)}-01`, end: `${year}-${pad(mon)}-${pad(days)}`, days }
 }
 
+/** 'YYYY-MM' of the month before. Salary is paid on the 28th, so OT / rest day / holiday / UPL come from this month. */
+export function previousMonth(month) {
+  const [year, mon] = month.split('-').map(Number)
+  const d = new Date(Date.UTC(year, mon - 2, 1))
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+export const DEFAULT_PAY_DAY = 28
+
+/** Default pay date (28th) for a payroll month 'YYYY-MM'. */
+export function defaultPayDate(month) {
+  return `${month}-${DEFAULT_PAY_DAY}`
+}
+
 /** Calendar date (YYYY-MM-DD) of a timestamp in Malaysia time. */
 export function localDate(timestamp) {
   return dateFormatter.format(new Date(timestamp))
@@ -136,9 +150,17 @@ export function pcbYearToDate(priorItems) {
   }, { y: 0, k: 0, x: 0, z: 0 })
 }
 
-/** Builds the payroll engine input for one staff member. */
-export function buildEngineInput({ person, profile, month, uplDays, adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 } }) {
+/**
+ * Builds the payroll engine input for one staff member.
+ * `month` is the payroll (pay) month: basic salary and pro-rata use it.
+ * `uplDays` and the attendance-based adjustments come from `variablesMonth` (the previous month, by default).
+ */
+export function buildEngineInput({ person, profile, month, uplDays, adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 }, variablesMonth = month }) {
   const { days } = monthRange(month)
+  // The engine deducts UPL at gaji_pokok / jumlah_hari_bulan. Scale the days so the deduction uses the
+  // daily rate of the month in which the UPL was taken: (basic / days) x upl x days / daysPrev = basic / daysPrev x upl.
+  const daysOfUplMonth = monthRange(variablesMonth).days
+  const uplForEngine = uplDays && daysOfUplMonth !== days ? (uplDays * days) / daysOfUplMonth : uplDays
   return {
     bulan: Number(month.slice(5, 7)),
     kategori_pcb: kategoriPcb(profile.marital_status, profile.spouse_has_income !== false, Number(profile.children_count || 0)),
@@ -148,7 +170,7 @@ export function buildEngineInput({ person, profile, month, uplDays, adjustments,
     jumlah_hari_bulan: days,
     jam_kerja_sehari: Number(profile.working_hours_per_day),
     hari_tidak_bekerja_masuk_keluar: daysNotEmployed(profile, month),
-    hari_upl: uplDays,
+    hari_upl: uplForEngine,
     baki_cuti_tahunan_tunai: Number(adjustments.baki_cuti_tahunan_tunai || 0),
     jam_ot_biasa: Number(adjustments.jam_ot_biasa || 0),
     jam_normal_hari_rehat: (adjustments.jam_normal_hari_rehat || []).map(Number),

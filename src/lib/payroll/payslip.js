@@ -17,7 +17,14 @@ function companyHeader(companyInput) {
   return `<div class="co">${escapeHtml(name)}</div>${lines.map((l) => `<div class="muted small">${l}</div>`).join('')}`
 }
 
-function payslipHtml({ item, person, profile, period, company }) {
+const dayLabel = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+function previousPeriod(period) {
+  const d = new Date(`${period}T00:00:00Z`)
+  d.setUTCMonth(d.getUTCMonth() - 1)
+  return d.toISOString().slice(0, 10)
+}
+
+function payslipHtml({ item, person, profile, period, payDate, company }) {
   const r = item.result || {}
   const p = r.pendapatan || {}
   const d = r.potongan_pekerja || {}
@@ -42,11 +49,12 @@ function payslipHtml({ item, person, profile, period, company }) {
   const row = ([label, value]) => `<tr><td>${escapeHtml(label)}</td><td class="num">${rm(value)}</td></tr>`
   const summary = item.attendance_summary || {}
   return `<section class="slip">
-    <header><div>${companyHeader(company)}</div><div class="right"><div class="tag">CONFIDENTIAL</div><div class="period">Payslip<br><b>${escapeHtml(periodLabel(period))}</b></div></div></header>
+    <header><div>${companyHeader(company)}</div><div class="right"><div class="tag">CONFIDENTIAL</div><div class="period">Payslip<br><b>${escapeHtml(periodLabel(period))}</b>${payDate ? `<br>Pay date: <b>${escapeHtml(dayLabel(payDate))}</b>` : ''}</div></div></header>
     <table class="info"><tr><th>Name</th><td>${escapeHtml(person.full_name || person.nickname)}</td><th>Employee no.</th><td>${escapeHtml(profile.employee_no || '—')}</td></tr>
       <tr><th>IC / passport</th><td>${escapeHtml(mask(profile.ic_no))}</td><th>EPF no.</th><td>${escapeHtml(profile.epf_no || '—')}</td></tr>
       <tr><th>SOCSO no.</th><td>${escapeHtml(mask(profile.socso_no))}</td><th>Income tax no.</th><td>${escapeHtml(profile.tax_no || '—')}</td></tr>
-      <tr><th>Bank</th><td>${escapeHtml(profile.bank_name || '—')} ${escapeHtml(mask(profile.bank_account_no))}</td><th>Days worked</th><td>${escapeHtml(summary.days_worked ?? '—')}</td></tr></table>
+      <tr><th>Bank</th><td>${escapeHtml(profile.bank_name || '—')} ${escapeHtml(mask(profile.bank_account_no))}</td><th>Days worked</th><td>${escapeHtml(summary.days_worked ?? '—')}</td></tr>
+      <tr><th>Basic salary for</th><td>${escapeHtml(periodLabel(period))}</td><th>OT / UPL period</th><td>${escapeHtml(periodLabel(previousPeriod(period)))}</td></tr></table>
     <div class="cols"><table class="list"><thead><tr><th>Earnings</th><th class="num">Amount</th></tr></thead><tbody>${earnings.map(row).join('')}</tbody><tfoot><tr><td>Gross pay</td><td class="num">${rm(p.gaji_kasar)}</td></tr></tfoot></table>
       <table class="list"><thead><tr><th>Deductions</th><th class="num">Amount</th></tr></thead><tbody>${deductions.map(row).join('') || '<tr><td colspan="2" class="muted">None</td></tr>'}</tbody><tfoot><tr><td>Total deductions</td><td class="num">${rm(d.jumlah)}</td></tr></tfoot></table></div>
     <div class="net"><span>NET PAY</span><b>${rm(r.gaji_bersih)}</b></div>
@@ -70,13 +78,15 @@ const STYLE = `
   @media print { @page { size: A4; margin: 8mm; } .slip { padding: 0; } }
 `
 
-/** Opens a print window with one page per payslip. `entries` = [{ item, person, profile }]. */
-export function printPayslips(entries, period, company) {
+/** Opens a print window with one page per payslip. `entries` = [{ item, person, profile }], `run` = { period, pay_date }. */
+export function printPayslips(entries, run, company) {
+  const period = run.period
+  const payDate = run.pay_date
   const win = window.open('', '_blank')
   if (!win) return { error: 'Pop-up blocked. Allow pop-ups for this site to print payslips.' }
   const title = entries.length === 1 ? `Payslip ${entries[0].person.nickname || entries[0].person.full_name} ${period.slice(0, 7)}` : `Payslips ${period.slice(0, 7)}`
   win.document.open()
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body>${entries.map((e) => payslipHtml({ ...e, period, company })).join('')}<script>window.onload = () => { window.focus(); window.print() }<\/script></body></html>`)
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body>${entries.map((e) => payslipHtml({ ...e, period, payDate, company })).join('')}<script>window.onload = () => { window.focus(); window.print() }<\/script></body></html>`)
   win.document.close()
   return {}
 }

@@ -5,16 +5,19 @@ import { REPORTS, downloadCsv } from '../lib/payroll/reports.js'
 import { loadCompany } from './CompanySettings'
 import { supabase } from '../lib/supabase'
 import { janaSlipTeks, keJson, kiraPayroll } from '../lib/payroll/payroll_engine.js'
-import { buildEngineInput, countUplDays, defaultAdjustments, employedInMonth, monthRange, pcbYearToDate, summarizeAttendance } from '../lib/payroll/month.js'
+import { buildEngineInput, countUplDays, defaultAdjustments, defaultPayDate, dayOfWeek, employedInMonth, monthRange, pcbYearToDate, previousMonth, REST_DAY, summarizeAttendance } from '../lib/payroll/month.js'
 import { Badge, Button, Card, Empty, Field, Input } from './ui'
 
 const rm = (value) => `RM ${Number(value || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const monthLabel = (period) => new Date(`${period}T00:00:00Z`).toLocaleDateString('en-MY', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const currentMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit' }).format(new Date())
+const formatDay = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-MY', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+/** OT, rest day, public holiday and UPL are taken from the month before the pay month (salary paid on the 28th). */
+const variablesMonthOf = (run) => previousMonth(run.period.slice(0, 7))
 
 /** Runs the engine and shapes a payroll_items row. */
 function computeItem({ runId, person, profile, month, uplDays, summary, adjustments, pcbYtd }) {
-  const inputs = buildEngineInput({ person, profile, month, uplDays, adjustments, pcbYtd })
+  const inputs = buildEngineInput({ person, profile, month, uplDays, adjustments, pcbYtd, variablesMonth: previousMonth(month) })
   const raw = kiraPayroll(inputs)
   const result = keJson(raw)
   return {
@@ -67,7 +70,7 @@ function ItemEditor({ item, person, profile, run, uplDays, company, onClose, onS
       <div className="flex items-start justify-between gap-3"><div><Badge tone={locked ? 'neutral' : 'blue'}>{monthLabel(run.period)} · {locked ? 'Finalised' : 'Draft'}</Badge><h2 className="mt-3 text-xl font-black text-white">{person.nickname || person.full_name}</h2><p className="mt-1 text-sm text-slate-500">Basic {rm(profile.basic_salary)} · {profile.working_hours_per_day}h/day · UPL {uplDays} day(s)</p></div><button onClick={onClose} className="rounded-xl p-2 text-slate-500 hover:bg-white/5" aria-label="Close"><X size={18} /></button></div>
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <div className="grid content-start gap-4">
-          <div className="rounded-2xl border border-white/10 p-4 text-sm"><h3 className="text-xs font-black uppercase tracking-[.2em] text-electric">From attendance</h3><div className="mt-3 grid grid-cols-2 gap-2 text-slate-300"><span>Days worked</span><b className="text-right text-white">{summary.days_worked ?? 0}</b><span>Total hours</span><b className="text-right text-white">{summary.total_hours ?? 0}</b><span>Normal-day OT hours</span><b className="text-right text-white">{summary.jam_ot_biasa ?? 0}</b><span>Sunday hours (per day)</span><b className="text-right text-white">{(summary.jam_normal_hari_rehat || []).join(', ') || '—'}</b><span>Public holidays worked</span><b className="text-right text-white">{summary.hari_kerja_cuti_umum ?? 0}</b><span>Public holiday OT hours</span><b className="text-right text-white">{summary.jam_ot_cuti_umum ?? 0}</b></div>
+          <div className="rounded-2xl border border-white/10 p-4 text-sm"><h3 className="text-xs font-black uppercase tracking-[.2em] text-electric">From attendance · {monthLabel(`${variablesMonthOf(run)}-01`)}</h3><div className="mt-3 grid grid-cols-2 gap-2 text-slate-300"><span>Days worked</span><b className="text-right text-white">{summary.days_worked ?? 0}</b><span>Total hours</span><b className="text-right text-white">{summary.total_hours ?? 0}</b><span>Normal-day OT hours</span><b className="text-right text-white">{summary.jam_ot_biasa ?? 0}</b><span>Sunday hours (per day)</span><b className="text-right text-white">{(summary.jam_normal_hari_rehat || []).join(', ') || '—'}</b><span>Public holidays worked</span><b className="text-right text-white">{summary.hari_kerja_cuti_umum ?? 0}</b><span>Public holiday OT hours</span><b className="text-right text-white">{summary.jam_ot_cuti_umum ?? 0}</b></div>
             {summary.problems?.length > 0 && <div className="mt-3 rounded-xl bg-ember/10 p-3 text-xs text-ember"><b>Check attendance:</b><ul className="mt-1 list-disc pl-4">{summary.problems.map((p) => <li key={p}>{p}</li>)}</ul></div>}</div>
           <div className="grid gap-4 rounded-2xl border border-white/10 p-4"><h3 className="text-xs font-black uppercase tracking-[.2em] text-electric">Admin review</h3>
             <div className="grid gap-4 sm:grid-cols-2"><Field label="Normal-day OT hours"><Input disabled={locked} type="number" min="0" step="0.25" value={adj.jam_ot_biasa} onChange={update('jam_ot_biasa')} /></Field><Field label="Sunday hours" hint="One value per Sunday worked, comma separated"><Input disabled={locked} value={adj.jam_normal_hari_rehat} onChange={update('jam_normal_hari_rehat')} placeholder="4, 8" /></Field></div>
@@ -80,7 +83,7 @@ function ItemEditor({ item, person, profile, run, uplDays, company, onClose, onS
         <div className="grid content-start gap-3">
           <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap rounded-2xl border border-white/10 bg-ink/70 p-4 font-mono text-xs leading-relaxed text-slate-200">{preview ? preview.slip : '—'}</pre>
           {error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
-          <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.row, person, profile }], run.period, company); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
+          <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.row, person, profile }], run, company); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
           {!locked && <div className="flex gap-2"><Button variant="secondary" className="flex-1" onClick={onClose}>Cancel</Button><Button className="flex-1" disabled={busy || !preview} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button></div>}
         </div>
       </div>
@@ -99,7 +102,13 @@ export default function PayrollRuns({ staff, profiles }) {
   const [notice, setNotice] = useState('')
   const [editing, setEditing] = useState(null)
   const [company, setCompany] = useState(null)
+  const [payDayHoliday, setPayDayHoliday] = useState(null)
   const selected = runs.find((r) => r.id === selectedId)
+  useEffect(() => {
+    setPayDayHoliday(null)
+    if (!selected?.pay_date) return
+    supabase.from('payroll_public_holidays').select('name').eq('holiday_date', selected.pay_date).maybeSingle().then(({ data }) => setPayDayHoliday(data?.name || null))
+  }, [selected?.pay_date])
   useEffect(() => { loadCompany().then((r) => { if (r.company) setCompany(r.company) }) }, [])
   const people = useMemo(() => Object.fromEntries(staff.map((p) => [p.id, p])), [staff])
 
@@ -129,11 +138,11 @@ export default function PayrollRuns({ staff, profiles }) {
 
   async function loadItems(run) {
     if (!run) { setItems([]); return }
-    const monthKey = run.period.slice(0, 7)
-    const [{ data, error: loadError }, monthData] = await Promise.all([supabase.from('payroll_items').select('*').eq('run_id', run.id), loadMonthData(monthKey).catch((e) => ({ error: e }))])
+    const varMonth = variablesMonthOf(run)
+    const [{ data, error: loadError }, monthData] = await Promise.all([supabase.from('payroll_items').select('*').eq('run_id', run.id), loadMonthData(varMonth).catch((e) => ({ error: e }))])
     if (loadError) { setError(loadError.message); return }
     setItems(data || [])
-    if (!monthData.error) setContext({ holidays: monthData.holidays, upl: Object.fromEntries(staff.map((p) => [p.id, countUplDays(monthData.leaves, p.id, monthKey)])) })
+    if (!monthData.error) setContext({ holidays: monthData.holidays, upl: Object.fromEntries(staff.map((p) => [p.id, countUplDays(monthData.leaves, p.id, varMonth)])) })
   }
   useEffect(() => { loadItems(selected) }, [selectedId, runs, staff.length])
 
@@ -141,7 +150,8 @@ export default function PayrollRuns({ staff, profiles }) {
     setBusy('Calculating…'); setError(''); setNotice('')
     try {
       const monthKey = run.period.slice(0, 7)
-      const { attendance, leaves, holidays } = await loadMonthData(monthKey)
+      const varMonth = variablesMonthOf(run)
+      const { attendance, leaves, holidays } = await loadMonthData(varMonth)
       const holidayDates = new Set(holidays.map((h) => h.holiday_date))
       // PCB year-to-date: earlier FINALISED runs in the same calendar year.
       const earlierRuns = runs.filter((r) => r.period.slice(0, 4) === monthKey.slice(0, 4) && r.period < run.period)
@@ -159,12 +169,13 @@ export default function PayrollRuns({ staff, profiles }) {
       for (const person of staff.filter((p) => p.role === 'staff')) {
         const profile = profiles[person.id]
         if (!profile) { if (person.is_active !== false) skipped.push(`${person.nickname || person.full_name}: no salary profile`); continue }
-        if (!employedInMonth(profile, monthKey)) continue
+        // Include staff employed in the pay month, or in the previous month (their last OT/UPL is settled here).
+        if (!employedInMonth(profile, monthKey) && !employedInMonth(profile, varMonth)) continue
         if (person.is_active === false && !profile.date_left) { skipped.push(`${person.nickname || person.full_name}: inactive with no date left`); continue }
-        const summary = summarizeAttendance(attendance.filter((a) => a.staff_id === person.id), { hoursPerDay: Number(profile.working_hours_per_day), holidayDates, month: monthKey })
+        const summary = summarizeAttendance(attendance.filter((a) => a.staff_id === person.id), { hoursPerDay: Number(profile.working_hours_per_day), holidayDates, month: varMonth })
         const adjustments = keepAdjustments && existing[person.id] ? existing[person.id].inputs.adjustments : defaultAdjustments(summary)
         const pcbYtd = pcbYearToDate(priorItems.filter((p) => p.staff_id === person.id))
-        rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, monthKey), summary, adjustments, pcbYtd }).row)
+        rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, varMonth), summary, adjustments, pcbYtd }).row)
       }
       if (pendingDrafts.length) skipped.push(`PCB year-to-date ignores unfinalised earlier months (${pendingDrafts.join(', ')}); finalise them in order`)
       const staleIds = Object.values(existing).filter((i) => !rows.some((r) => r.staff_id === i.staff_id)).map((i) => i.id)
@@ -180,7 +191,7 @@ export default function PayrollRuns({ staff, profiles }) {
     const { period } = monthRange(month)
     if (runs.some((r) => r.period === period)) { setSelectedId(runs.find((r) => r.period === period).id); setError(`A run for ${monthLabel(period)} already exists.`); return }
     setBusy('Creating…')
-    const { data, error: createError } = await supabase.from('payroll_runs').insert({ period }).select().single()
+    const { data, error: createError } = await supabase.from('payroll_runs').insert({ period, pay_date: defaultPayDate(month) }).select().single()
     setBusy('')
     if (createError) { setError(createError.message); return }
     await loadRuns(data.id)
@@ -191,13 +202,21 @@ export default function PayrollRuns({ staff, profiles }) {
     const blocked = items.filter((i) => i.blocked)
     if (blocked.length) { setError(`${blocked.length} payslip(s) are blocked. Fix them before finalising.`); return }
     const unverified = context.holidays.filter((h) => !h.verified)
-    const extra = unverified.length ? `\n\nWarning: ${unverified.length} unverified public holiday(s) this month.` : ''
+    const extra = unverified.length ? `\n\nWarning: ${unverified.length} unverified public holiday(s) in the OT/UPL month.` : ''
     if (!window.confirm(`Finalise payroll for ${monthLabel(selected.period)}? It will be locked and cannot be edited.${extra}`)) return
     setBusy('Finalising…')
     const { error: finError } = await supabase.from('payroll_runs').update({ status: 'finalised' }).eq('id', selected.id)
     setBusy('')
     if (finError) { setError(finError.message); return }
     setNotice('Payroll finalised and locked.'); loadRuns(selected.id)
+  }
+
+  async function savePayDate(value) {
+    if (!value || value === selected.pay_date) return
+    setError('')
+    const { error: payError } = await supabase.from('payroll_runs').update({ pay_date: value }).eq('id', selected.id)
+    if (payError) { setError(payError.message); return }
+    setNotice(`Pay date set to ${formatDay(value)}.`); loadRuns(selected.id)
   }
 
   async function deleteDraft() {
@@ -213,7 +232,7 @@ export default function PayrollRuns({ staff, profiles }) {
 
   return <div className="grid gap-5">
     <Card>
-      <div className="flex flex-wrap items-end justify-between gap-4"><div><h2 className="text-xl font-black text-white">Payroll runs</h2><p className="mt-1 text-sm text-slate-500">Calculated from attendance, approved UPL, public holidays and salary profiles. Review, then finalise.</p></div>
+      <div className="flex flex-wrap items-end justify-between gap-4"><div><h2 className="text-xl font-black text-white">Payroll runs</h2><p className="mt-1 text-sm text-slate-500">Paid on the 28th: basic salary for the pay month, with OT, Sunday, public holiday and UPL from the month before. Review, then finalise.</p></div>
         <div className="flex flex-wrap items-end gap-2"><Field label="Month"><Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></Field><Button disabled={Boolean(busy) || !month} onClick={createRun}><Calculator size={16} /> Create draft</Button></div></div>
       {runs.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{runs.map((r) => <button key={r.id} onClick={() => setSelectedId(r.id)} className={`flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-bold ${r.id === selectedId ? 'bg-electric text-ink' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}>{monthLabel(r.period)} {r.status === 'finalised' && <Lock size={13} />}</button>)}</div>}
       {busy && <div className="mt-4 text-sm text-electric">{busy}</div>}
@@ -224,7 +243,12 @@ export default function PayrollRuns({ staff, profiles }) {
     {!selected ? <Card><Empty icon={Calculator} title="No payroll run selected" text="Pick a month and create a draft run." /></Card> : <Card>
       <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-3"><h2 className="text-xl font-black text-white">{monthLabel(selected.period)}</h2><Badge tone={locked ? 'green' : 'amber'}>{locked ? 'Finalised' : 'Draft'}</Badge></div>
         {!locked && <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={Boolean(busy)} onClick={() => generate(selected, true)}><RefreshCw size={15} /> Recalculate</Button><Button variant="danger" disabled={Boolean(busy)} onClick={deleteDraft}><Trash2 size={15} /> Delete draft</Button><Button disabled={Boolean(busy) || !items.length} onClick={finalise}><Lock size={15} /> Finalise</Button></div>}</div>
-      {context.holidays.some((h) => !h.verified) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />This month has unverified public holidays: {context.holidays.filter((h) => !h.verified).map((h) => `${h.name} (${h.holiday_date})`).join(', ')}.</div>}
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div className="rounded-2xl bg-white/[.04] p-4 text-sm"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Pay date</div>{locked ? <div className="mt-2 font-black text-white">{formatDay(selected.pay_date)}</div> : <Input type="date" className="mt-2" defaultValue={selected.pay_date} key={selected.pay_date} onBlur={(e) => savePayDate(e.target.value)} />}
+          {(dayOfWeek(selected.pay_date) === REST_DAY || payDayHoliday) && <div className="mt-2 text-xs text-ember">{payDayHoliday ? `${payDayHoliday} (public holiday)` : 'Falls on a Sunday'}: consider paying on the working day before.</div>}</div>
+        <div className="rounded-2xl bg-white/[.04] p-4 text-sm"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Basic salary for</div><div className="mt-2 font-black text-white">{monthLabel(selected.period)}</div><div className="mt-1 text-xs text-slate-400">OT, Sunday, public holiday and UPL from <b className="text-slate-200">{monthLabel(`${variablesMonthOf(selected)}-01`)}</b></div></div>
+      </div>
+      {context.holidays.some((h) => !h.verified) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />The OT/UPL month has unverified public holidays: {context.holidays.filter((h) => !h.verified).map((h) => `${h.name} (${h.holiday_date})`).join(', ')}.</div>}
       <div className="mt-5 grid gap-4 sm:grid-cols-4">{[['Gross pay', totals.gross], ['Employee deductions', totals.ded], ['Net pay', totals.net], ['Employer EPF/SOCSO/EIS', totals.employer]].map(([label, value]) => <div key={label} className="rounded-2xl bg-white/[.04] p-4"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</div><div className="mt-2 text-xl font-black text-white">{rm(value)}</div></div>)}</div>
       <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Staff</th><th className="pb-3">Days</th><th className="pb-3">OT</th><th className="pb-3 text-right">Gross</th><th className="pb-3 text-right">Deductions</th><th className="pb-3 text-right">Net pay</th><th className="pb-3">Status</th><th className="pb-3 text-right">Action</th></tr></thead>
         <tbody className="divide-y divide-white/5">{sorted.map((item) => {
@@ -241,7 +265,7 @@ export default function PayrollRuns({ staff, profiles }) {
 
     {selected && items.length > 0 && <Card>
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-black text-white">Payslips & reports</h2><p className="mt-1 text-sm text-slate-500">{locked ? 'Finalised figures.' : 'DRAFT figures: finalise before paying or submitting.'} CSV files are summaries for checking and keying into the KWSP, PERKESO and LHDN portals, not their official upload formats.</p></div>
-        <Button onClick={() => { const r = printPayslips(sorted.filter((i) => profiles[i.staff_id]).map((item) => ({ item, person: people[item.staff_id] || {}, profile: profiles[item.staff_id] })), selected.period, company); if (r.error) setError(r.error) }}><Printer size={16} /> Print all payslips</Button></div>
+        <Button onClick={() => { const r = printPayslips(sorted.filter((i) => profiles[i.staff_id]).map((item) => ({ item, person: people[item.staff_id] || {}, profile: profiles[item.staff_id] })), selected, company); if (r.error) setError(r.error) }}><Printer size={16} /> Print all payslips</Button></div>
       {company && (!company.ssm_no || !company.address) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />Company SSM no. or address is not set. Add them under Company so they appear on payslips.</div>}
       <div className="mt-5 flex flex-wrap gap-2">{Object.entries(REPORTS).map(([key, report]) => <Button key={key} variant="secondary" onClick={() => downloadCsv(`${selected.period.slice(0, 7)}-${key}${locked ? '' : '-DRAFT'}.csv`, report.build(items, people, profiles))}><Download size={15} /> {report.label}</Button>)}</div>
     </Card>}

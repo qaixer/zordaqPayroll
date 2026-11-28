@@ -1,6 +1,6 @@
 // Run: node src/lib/payroll/month.test.js
 import assert from 'node:assert/strict'
-import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, employedInMonth, monthRange, pcbYearToDate, summarizeAttendance } from './month.js'
+import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, defaultPayDate, employedInMonth, monthRange, pcbYearToDate, previousMonth, summarizeAttendance } from './month.js'
 import { keJson, kiraPayroll } from './payroll_engine.js'
 
 let passed = 0
@@ -85,6 +85,23 @@ test('official PCB with year-to-date from earlier finalised months', () => {
   const february = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'L' }, profile, month: '2025-02', uplDays: 0, adjustments: defaultAdjustments({ jam_ot_biasa: 0, jam_normal_hari_rehat: [], hari_kerja_cuti_umum: 0, jam_ot_cuti_umum: 0 }), pcbYtd: ytd })))
   assert.equal(february.pcb_butiran.k2, '279.00')
   assert.equal(february.potongan_pekerja.pcb, '110.00')
+})
+
+test('pay on the 28th: previous month for OT/UPL, default pay date', () => {
+  assert.equal(previousMonth('2026-11'), '2026-10')
+  assert.equal(previousMonth('2026-01'), '2025-12')
+  assert.equal(defaultPayDate('2026-11'), '2026-11-28')
+})
+
+test('UPL from the previous month uses that month\'s daily rate', () => {
+  // Pay month Nov (30 days), UPL 1 day in Oct (31 days): deduction = 2600 / 31 = 83.87
+  const profile = { basic_salary: '2600', fixed_allowance: '0', working_hours_per_day: '8' }
+  const adjustments = defaultAdjustments({ jam_ot_biasa: 0, jam_normal_hari_rehat: [], hari_kerja_cuti_umum: 0, jam_ot_cuti_umum: 0 })
+  const nov = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'U' }, profile, month: '2026-11', uplDays: 1, adjustments, variablesMonth: '2026-10' })))
+  assert.equal(nov.pendapatan.tolak_upl, '83.87')
+  // Pay month Dec (31 days), UPL 2 days in Nov (30 days): deduction = 2600 / 30 x 2 = 173.33
+  const dec = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'U' }, profile, month: '2026-12', uplDays: 2, adjustments, variablesMonth: '2026-11' })))
+  assert.equal(dec.pendapatan.tolak_upl, '173.33')
 })
 
 console.log(`\n${passed} tests passed`)
