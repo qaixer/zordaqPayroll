@@ -6,7 +6,18 @@ const rm = (value) => `RM ${Number(value || 0).toLocaleString('en-MY', { minimum
 const mask = (value, keep = 4) => (value ? `${'•'.repeat(Math.max(0, String(value).length - keep))}${String(value).slice(-keep)}` : '—')
 export const periodLabel = (period) => new Date(`${period}T00:00:00Z`).toLocaleDateString('en-MY', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 
-function payslipHtml({ item, person, profile, period }) {
+function companyHeader(companyInput) {
+  const company = companyInput || {}
+  const name = company.company_name || COMPANY_NAME
+  const lines = [
+    company.ssm_no ? `SSM: ${escapeHtml(company.ssm_no)}` : '',
+    company.address ? escapeHtml(company.address).replace(/\r?\n/g, '<br>') : '',
+    [company.phone, company.email].filter(Boolean).map(escapeHtml).join(' · '),
+  ].filter(Boolean)
+  return `<div class="co">${escapeHtml(name)}</div>${lines.map((l) => `<div class="muted small">${l}</div>`).join('')}`
+}
+
+function payslipHtml({ item, person, profile, period, company }) {
   const r = item.result || {}
   const p = r.pendapatan || {}
   const d = r.potongan_pekerja || {}
@@ -31,7 +42,7 @@ function payslipHtml({ item, person, profile, period }) {
   const row = ([label, value]) => `<tr><td>${escapeHtml(label)}</td><td class="num">${rm(value)}</td></tr>`
   const summary = item.attendance_summary || {}
   return `<section class="slip">
-    <header><div><div class="co">${escapeHtml(COMPANY_NAME)}</div><div class="muted">Payslip · ${escapeHtml(periodLabel(period))}</div></div><div class="right"><div class="tag">CONFIDENTIAL</div></div></header>
+    <header><div>${companyHeader(company)}</div><div class="right"><div class="tag">CONFIDENTIAL</div><div class="period">Payslip<br><b>${escapeHtml(periodLabel(period))}</b></div></div></header>
     <table class="info"><tr><th>Name</th><td>${escapeHtml(person.full_name || person.nickname)}</td><th>Employee no.</th><td>${escapeHtml(profile.employee_no || '—')}</td></tr>
       <tr><th>IC / passport</th><td>${escapeHtml(mask(profile.ic_no))}</td><th>EPF no.</th><td>${escapeHtml(profile.epf_no || '—')}</td></tr>
       <tr><th>SOCSO no.</th><td>${escapeHtml(mask(profile.socso_no))}</td><th>Income tax no.</th><td>${escapeHtml(profile.tax_no || '—')}</td></tr>
@@ -48,7 +59,8 @@ const STYLE = `
   * { box-sizing: border-box; } body { margin: 0; font: 12px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #111; background: #fff; }
   .slip { width: 190mm; margin: 0 auto; padding: 10mm 0; page-break-after: always; } .slip:last-child { page-break-after: auto; }
   header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 10px; }
-  .co { font-size: 18px; font-weight: 800; letter-spacing: .02em; } .muted { color: #555; } .tag { border: 1px solid #111; padding: 2px 8px; font-size: 10px; font-weight: 700; letter-spacing: .1em; }
+  .co { font-size: 18px; font-weight: 800; letter-spacing: .02em; } .muted { color: #555; } .small { font-size: 11px; line-height: 1.35; }
+  .right { text-align: right; } .period { margin-top: 6px; color: #555; } .period b { color: #111; font-size: 13px; } .tag { border: 1px solid #111; padding: 2px 8px; font-size: 10px; font-weight: 700; letter-spacing: .1em; }
   table { width: 100%; border-collapse: collapse; } .info th { text-align: left; color: #555; font-weight: 600; width: 18%; padding: 3px 4px; } .info td { padding: 3px 4px; width: 32%; }
   .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; align-items: start; }
   .list th, .list td { padding: 5px 6px; border-bottom: 1px solid #ddd; text-align: left; } .list thead th { background: #f2f2f2; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
@@ -59,12 +71,12 @@ const STYLE = `
 `
 
 /** Opens a print window with one page per payslip. `entries` = [{ item, person, profile }]. */
-export function printPayslips(entries, period) {
+export function printPayslips(entries, period, company) {
   const win = window.open('', '_blank')
   if (!win) return { error: 'Pop-up blocked. Allow pop-ups for this site to print payslips.' }
   const title = entries.length === 1 ? `Payslip ${entries[0].person.nickname || entries[0].person.full_name} ${period.slice(0, 7)}` : `Payslips ${period.slice(0, 7)}`
   win.document.open()
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body>${entries.map((e) => payslipHtml({ ...e, period })).join('')}<script>window.onload = () => { window.focus(); window.print() }<\/script></body></html>`)
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head><body>${entries.map((e) => payslipHtml({ ...e, period, company })).join('')}<script>window.onload = () => { window.focus(); window.print() }<\/script></body></html>`)
   win.document.close()
   return {}
 }

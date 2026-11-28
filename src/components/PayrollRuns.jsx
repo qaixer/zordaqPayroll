@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Calculator, Download, Lock, Pencil, Printer, RefreshCw, Trash2, X } from 'lucide-react'
 import { printPayslips } from '../lib/payroll/payslip.js'
 import { REPORTS, downloadCsv } from '../lib/payroll/reports.js'
+import { loadCompany } from './CompanySettings'
 import { supabase } from '../lib/supabase'
 import { janaSlipTeks, keJson, kiraPayroll } from '../lib/payroll/payroll_engine.js'
 import { buildEngineInput, countUplDays, defaultAdjustments, employedInMonth, monthRange, pcbYearToDate, summarizeAttendance } from '../lib/payroll/month.js'
@@ -36,7 +37,7 @@ function computeItem({ runId, person, profile, month, uplDays, summary, adjustme
   }
 }
 
-function ItemEditor({ item, person, profile, run, uplDays, onClose, onSaved }) {
+function ItemEditor({ item, person, profile, run, uplDays, company, onClose, onSaved }) {
   const locked = run.status === 'finalised'
   const [adj, setAdj] = useState(() => ({ ...item.inputs.adjustments, jam_normal_hari_rehat: (item.inputs.adjustments.jam_normal_hari_rehat || []).join(', ') }))
   const [error, setError] = useState('')
@@ -79,7 +80,7 @@ function ItemEditor({ item, person, profile, run, uplDays, onClose, onSaved }) {
         <div className="grid content-start gap-3">
           <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap rounded-2xl border border-white/10 bg-ink/70 p-4 font-mono text-xs leading-relaxed text-slate-200">{preview ? preview.slip : '—'}</pre>
           {error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
-          <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.row, person, profile }], run.period); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
+          <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.row, person, profile }], run.period, company); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
           {!locked && <div className="flex gap-2"><Button variant="secondary" className="flex-1" onClick={onClose}>Cancel</Button><Button className="flex-1" disabled={busy || !preview} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button></div>}
         </div>
       </div>
@@ -97,7 +98,9 @@ export default function PayrollRuns({ staff, profiles }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [editing, setEditing] = useState(null)
+  const [company, setCompany] = useState(null)
   const selected = runs.find((r) => r.id === selectedId)
+  useEffect(() => { loadCompany().then((r) => { if (r.company) setCompany(r.company) }) }, [])
   const people = useMemo(() => Object.fromEntries(staff.map((p) => [p.id, p])), [staff])
 
   async function loadRuns(selectId) {
@@ -238,10 +241,11 @@ export default function PayrollRuns({ staff, profiles }) {
 
     {selected && items.length > 0 && <Card>
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-black text-white">Payslips & reports</h2><p className="mt-1 text-sm text-slate-500">{locked ? 'Finalised figures.' : 'DRAFT figures: finalise before paying or submitting.'} CSV files are summaries for checking and keying into the KWSP, PERKESO and LHDN portals, not their official upload formats.</p></div>
-        <Button onClick={() => { const r = printPayslips(sorted.filter((i) => profiles[i.staff_id]).map((item) => ({ item, person: people[item.staff_id] || {}, profile: profiles[item.staff_id] })), selected.period); if (r.error) setError(r.error) }}><Printer size={16} /> Print all payslips</Button></div>
+        <Button onClick={() => { const r = printPayslips(sorted.filter((i) => profiles[i.staff_id]).map((item) => ({ item, person: people[item.staff_id] || {}, profile: profiles[item.staff_id] })), selected.period, company); if (r.error) setError(r.error) }}><Printer size={16} /> Print all payslips</Button></div>
+      {company && (!company.ssm_no || !company.address) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />Company SSM no. or address is not set. Add them under Company so they appear on payslips.</div>}
       <div className="mt-5 flex flex-wrap gap-2">{Object.entries(REPORTS).map(([key, report]) => <Button key={key} variant="secondary" onClick={() => downloadCsv(`${selected.period.slice(0, 7)}-${key}${locked ? '' : '-DRAFT'}.csv`, report.build(items, people, profiles))}><Download size={15} /> {report.label}</Button>)}</div>
     </Card>}
 
-    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
+    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} company={company} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
   </div>
 }

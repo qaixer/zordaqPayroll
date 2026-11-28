@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, Banknote, Calculator, CalendarDays, LogOut, ShieldCheck, Users } from 'lucide-react'
+import { AlertCircle, ArrowRight, Banknote, Building2, Calculator, CalendarDays, LogOut, ShieldCheck, Users } from 'lucide-react'
 import { isSupabaseConfigured, loadAdminProfile, supabase } from './lib/supabase'
 import { Badge, Button, Card, Field, Input, Logo } from './components/ui'
 import SalaryProfiles from './components/SalaryProfiles'
 import PayrollRuns from './components/PayrollRuns'
 import PublicHolidays from './components/PublicHolidays'
+import CompanySettings from './components/CompanySettings'
 
 function AuthScreen({ initialError = '', onLogin }) {
   const [form, setForm] = useState({ email: '', password: '' })
@@ -45,6 +46,7 @@ const NAV = [
   { id: 'staff', label: 'Salary profiles', icon: Users },
   { id: 'runs', label: 'Payroll runs', icon: Calculator },
   { id: 'holidays', label: 'Public holidays', icon: CalendarDays },
+  { id: 'company', label: 'Company', icon: Building2 },
 ]
 
 function Overview({ staff, profiles, setActive }) {
@@ -93,6 +95,7 @@ function Shell({ admin, onSignOut }) {
       {active === 'staff' && <SalaryProfiles staff={staff} profiles={profiles} onProfileSaved={saveProfile} />}
       {active === 'runs' && <PayrollRuns staff={staff} profiles={profiles} />}
       {active === 'holidays' && <PublicHolidays />}
+      {active === 'company' && <CompanySettings />}
     </main>
   </div>
 }
