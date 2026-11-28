@@ -1,0 +1,78 @@
+// Run: node src/lib/payroll/month.test.js
+import assert from 'node:assert/strict'
+import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, employedInMonth, monthRange, summarizeAttendance } from './month.js'
+import { keJson, kiraPayroll } from './payroll_engine.js'
+
+let passed = 0
+function test(name, fn) {
+  try { fn(); passed += 1; console.log(`  ✓ ${name}`) } catch (error) { console.error(`  ✗ ${name}\n    ${error.message}`); process.exitCode = 1 }
+}
+// Malaysia time is UTC+8: 09:00 MYT = 01:00Z
+const at = (date, hhmm) => `${date}T${hhmm}:00+08:00`
+const rec = (date, inTime, outTime) => [{ type: 'in', timestamp: at(date, inTime) }, { type: 'out', timestamp: at(date, outTime) }]
+
+console.log('month.js')
+
+test('monthRange handles 28/30/31 day months', () => {
+  assert.deepEqual(monthRange('2026-02'), { period: '2026-02-01', start: '2026-02-01', end: '2026-02-28', days: 28 })
+  assert.equal(monthRange('2026-11').days, 30)
+  assert.equal(monthRange('2026-12').days, 31)
+})
+
+test('normal day OT, Sunday rest day, public holiday', () => {
+  // 2026-11-02 is Monday, 2026-11-08 is Sunday, 2026-11-10 marked as holiday (Tuesday)
+  const records = [...rec('2026-11-02', '09:00', '19:30'), ...rec('2026-11-03', '09:00', '17:00'), ...rec('2026-11-08', '09:00', '13:00'), ...rec('2026-11-10', '09:00', '19:00')]
+  const s = summarizeAttendance(records, { hoursPerDay: 8, holidayDates: new Set(['2026-11-10']), month: '2026-11' })
+  assert.equal(s.days_worked, 4)
+  assert.equal(s.jam_ot_biasa, 2.5) // Monday 10.5h - 8
+  assert.deepEqual(s.jam_normal_hari_rehat, [4]) // Sunday 4h
+  assert.equal(s.hari_kerja_cuti_umum, 1)
+  assert.equal(s.jam_ot_cuti_umum, 2) // 10h - 8
+  assert.equal(s.problems.length, 0)
+})
+
+test('late-night clock in uses Malaysia date, records outside month ignored', () => {
+  const records = [{ type: 'in', timestamp: '2026-10-31T23:30:00+08:00' }, { type: 'out', timestamp: '2026-11-01T00:30:00+08:00' }, ...rec('2026-11-04', '08:00', '16:00')]
+  const s = summarizeAttendance(records, { hoursPerDay: 8, month: '2026-11' })
+  assert.equal(s.days.find((d) => d.date === '2026-11-04').hours, 8)
+  assert.ok(s.problems.some((p) => p.startsWith('2026-11-01'))) // out without matching in on 1 Nov
+})
+
+test('unmatched clock-in is reported', () => {
+  const s = summarizeAttendance([{ type: 'in', timestamp: at('2026-11-05', '09:00') }], { hoursPerDay: 8, month: '2026-11' })
+  assert.equal(s.problems.length, 1)
+  assert.equal(s.days_worked, 0)
+})
+
+test('UPL days are clipped to the month and only Approved UPL counts', () => {
+  const leaves = [
+    { staff_id: 'a', type: 'UPL', status: 'Approved', start_date: '2026-10-30', end_date: '2026-11-02' },
+    { staff_id: 'a', type: 'UPL', status: 'Pending', start_date: '2026-11-10', end_date: '2026-11-10' },
+    { staff_id: 'a', type: 'AL', status: 'Approved', start_date: '2026-11-12', end_date: '2026-11-12' },
+    { staff_id: 'b', type: 'UPL', status: 'Approved', start_date: '2026-11-12', end_date: '2026-11-12' },
+  ]
+  assert.equal(countUplDays(leaves, 'a', '2026-11'), 2)
+})
+
+test('pro-rata days for joiners and leavers', () => {
+  assert.equal(daysNotEmployed({ date_joined: '2026-11-11' }, '2026-11'), 10)
+  assert.equal(daysNotEmployed({ date_left: '2026-11-20' }, '2026-11'), 10)
+  assert.equal(daysNotEmployed({ date_joined: '2026-10-01', date_left: null }, '2026-11'), 0)
+  assert.equal(employedInMonth({ date_left: '2026-10-31' }, '2026-11'), false)
+  assert.equal(employedInMonth({ date_joined: '2026-12-01' }, '2026-11'), false)
+})
+
+test('end to end: attendance -> engine input -> payslip', () => {
+  const records = [...rec('2026-11-02', '09:00', '19:00')]
+  const summary = summarizeAttendance(records, { hoursPerDay: 8, month: '2026-11' })
+  const profile = { basic_salary: '2600', fixed_allowance: '200', working_hours_per_day: '8', is_manual_worker: false, epf_eligible: true, socso_eligible: true, eis_eligible: true, marital_status: 'berkahwin', spouse_has_income: true, children_count: 2 }
+  const input = buildEngineInput({ person: { full_name: 'Test Staff' }, profile, month: '2026-11', uplDays: 1, adjustments: defaultAdjustments(summary) })
+  assert.equal(input.jam_ot_biasa, 2)
+  assert.equal(input.status_perkahwinan, 'bujang') // spouse has income -> no spouse relief
+  const result = keJson(kiraPayroll(input))
+  assert.equal(result.kadar.hrp, '12.50')
+  assert.equal(result.pendapatan.ot_hari_biasa, '37.50') // 2h x 12.50 x 1.5
+  assert.equal(result.pendapatan.tolak_upl, '86.67') // 2600 / 30
+})
+
+console.log(`\n${passed} tests passed`)

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, Banknote, Calculator, FileText, LogOut, ShieldCheck, Users } from 'lucide-react'
+import { AlertCircle, ArrowRight, Banknote, Calculator, CalendarDays, FileText, LogOut, ShieldCheck, Users } from 'lucide-react'
 import { isSupabaseConfigured, loadAdminProfile, supabase } from './lib/supabase'
 import { Badge, Button, Card, Field, Input, Logo } from './components/ui'
 import SalaryProfiles from './components/SalaryProfiles'
+import PayrollRuns from './components/PayrollRuns'
+import PublicHolidays from './components/PublicHolidays'
 
 function AuthScreen({ initialError = '', onLogin }) {
   const [form, setForm] = useState({ email: '', password: '' })
@@ -41,7 +43,8 @@ function AuthScreen({ initialError = '', onLogin }) {
 const NAV = [
   { id: 'overview', label: 'Overview', icon: Banknote },
   { id: 'staff', label: 'Salary profiles', icon: Users },
-  { id: 'runs', label: 'Payroll runs', icon: Calculator, soon: true },
+  { id: 'runs', label: 'Payroll runs', icon: Calculator },
+  { id: 'holidays', label: 'Public holidays', icon: CalendarDays },
   { id: 'reports', label: 'Reports', icon: FileText, soon: true },
 ]
 
@@ -56,7 +59,7 @@ function Overview({ staff, profiles, setActive }) {
       <Card><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Last payroll run</div><div className="mt-2 text-3xl font-black text-white">—</div><div className="mt-1 text-xs text-slate-500">Phase 3</div></Card>
     </div>
     <Card><h2 className="text-xl font-black text-white">Setup progress</h2><div className="mt-4 grid gap-2 text-sm">
-      {[['Admin-only login on payroll subdomain', true], ['Staff salary profiles (basic, allowances, EPF/SOCSO/tax details)', true], ['Monthly payroll run: OT from attendance, UPL deduction, EPF, SOCSO, EIS', false], ['PCB/MTD, payslip PDF and statutory reports', false]].map(([label, done]) => <div key={label} className="flex items-center gap-3 rounded-2xl bg-white/[.03] p-3"><Badge tone={done ? 'green' : 'neutral'}>{done ? 'Done' : 'Next'}</Badge><span className="text-slate-300">{label}</span></div>)}
+      {[['Admin-only login on payroll subdomain', true], ['Staff salary profiles (basic, allowances, EPF/SOCSO/tax details)', true], ['Monthly payroll run: OT from attendance, UPL deduction, EPF, SOCSO, EIS', true], ['PCB/MTD, payslip PDF and statutory reports', false]].map(([label, done]) => <div key={label} className="flex items-center gap-3 rounded-2xl bg-white/[.03] p-3"><Badge tone={done ? 'green' : 'neutral'}>{done ? 'Done' : 'Next'}</Badge><span className="text-slate-300">{label}</span></div>)}
     </div></Card>
   </div>
 }
@@ -89,6 +92,8 @@ function Shell({ admin, onSignOut }) {
       {error && <div className="mb-5 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
       {active === 'overview' && <Overview staff={staff} profiles={profiles} setActive={setActive} />}
       {active === 'staff' && <SalaryProfiles staff={staff} profiles={profiles} onProfileSaved={saveProfile} />}
+      {active === 'runs' && <PayrollRuns staff={staff} profiles={profiles} />}
+      {active === 'holidays' && <PublicHolidays />}
     </main>
   </div>
 }

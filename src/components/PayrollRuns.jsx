@@ -1,0 +1,226 @@
+import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, Calculator, Lock, Pencil, RefreshCw, Trash2, X } from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { janaSlipTeks, keJson, kiraPayroll } from '../lib/payroll/payroll_engine.js'
+import { buildEngineInput, countUplDays, defaultAdjustments, employedInMonth, monthRange, summarizeAttendance } from '../lib/payroll/month.js'
+import { Badge, Button, Card, Empty, Field, Input } from './ui'
+
+const rm = (value) => `RM ${Number(value || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const monthLabel = (period) => new Date(`${period}T00:00:00Z`).toLocaleDateString('en-MY', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+const currentMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit' }).format(new Date())
+
+/** Runs the engine and shapes a payroll_items row. */
+function computeItem({ runId, person, profile, month, uplDays, summary, adjustments }) {
+  const inputs = buildEngineInput({ person, profile, month, uplDays, adjustments })
+  const raw = kiraPayroll(inputs)
+  const result = keJson(raw)
+  return {
+    row: {
+      run_id: runId,
+      staff_id: person.id,
+      inputs: { ...inputs, adjustments },
+      attendance_summary: summary,
+      result,
+      gross_pay: Number(result.pendapatan?.gaji_kasar || 0),
+      total_deductions: Number(result.potongan_pekerja?.jumlah || 0),
+      net_pay: Number(result.gaji_bersih || 0),
+      employer_epf: Number(result.caruman_majikan?.kwsp || 0),
+      employer_socso: Number(result.caruman_majikan?.perkeso || 0),
+      employer_eis: Number(result.caruman_majikan?.sip || 0),
+      blocked: Boolean(result.sekatan_proses),
+      warnings: result.amaran || [],
+    },
+    slip: janaSlipTeks(raw),
+  }
+}
+
+function ItemEditor({ item, person, profile, run, uplDays, onClose, onSaved }) {
+  const locked = run.status === 'finalised'
+  const [adj, setAdj] = useState(() => ({ ...item.inputs.adjustments, jam_normal_hari_rehat: (item.inputs.adjustments.jam_normal_hari_rehat || []).join(', ') }))
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const month = run.period.slice(0, 7)
+  const parsed = useMemo(() => ({ ...adj, jam_normal_hari_rehat: String(adj.jam_normal_hari_rehat || '').split(',').map((v) => v.trim()).filter(Boolean).map(Number) }), [adj])
+  const invalid = ['jam_ot_biasa', 'hari_kerja_cuti_umum', 'jam_ot_cuti_umum', 'elaun_lain_atau_bonus', 'potongan_lain', 'baki_cuti_tahunan_tunai'].some((key) => !Number.isFinite(Number(adj[key])) || Number(adj[key]) < 0) || parsed.jam_normal_hari_rehat.some((v) => !Number.isFinite(v) || v < 0)
+  // A finalised payslip always shows the stored result, never a recalculation from today's profile.
+  const preview = useMemo(() => {
+    if (locked) return { row: item, slip: janaSlipTeks(item.result) }
+    return invalid ? null : computeItem({ runId: run.id, person, profile, month, uplDays, summary: item.attendance_summary, adjustments: parsed })
+  }, [locked, item, invalid, parsed, run.id, person, profile, month, uplDays])
+  const update = (key) => (event) => setAdj((prev) => ({ ...prev, [key]: event.target.value }))
+  const summary = item.attendance_summary || {}
+
+  async function save() {
+    if (!preview) { setError('Fix the highlighted values first.'); return }
+    setBusy(true); setError('')
+    const { data, error: saveError } = await supabase.from('payroll_items').update(preview.row).eq('id', item.id).select().single()
+    setBusy(false)
+    if (saveError) { setError(saveError.message); return }
+    onSaved(data)
+  }
+
+  return <div className="fixed inset-0 z-50 grid place-items-start overflow-y-auto bg-black/70 p-4">
+    <Card className="mx-auto my-6 w-full max-w-5xl">
+      <div className="flex items-start justify-between gap-3"><div><Badge tone={locked ? 'neutral' : 'blue'}>{monthLabel(run.period)} · {locked ? 'Finalised' : 'Draft'}</Badge><h2 className="mt-3 text-xl font-black text-white">{person.nickname || person.full_name}</h2><p className="mt-1 text-sm text-slate-500">Basic {rm(profile.basic_salary)} · {profile.working_hours_per_day}h/day · UPL {uplDays} day(s)</p></div><button onClick={onClose} className="rounded-xl p-2 text-slate-500 hover:bg-white/5" aria-label="Close"><X size={18} /></button></div>
+      <div className="mt-5 grid gap-5 lg:grid-cols-2">
+        <div className="grid content-start gap-4">
+          <div className="rounded-2xl border border-white/10 p-4 text-sm"><h3 className="text-xs font-black uppercase tracking-[.2em] text-electric">From attendance</h3><div className="mt-3 grid grid-cols-2 gap-2 text-slate-300"><span>Days worked</span><b className="text-right text-white">{summary.days_worked ?? 0}</b><span>Total hours</span><b className="text-right text-white">{summary.total_hours ?? 0}</b><span>Normal-day OT hours</span><b className="text-right text-white">{summary.jam_ot_biasa ?? 0}</b><span>Sunday hours (per day)</span><b className="text-right text-white">{(summary.jam_normal_hari_rehat || []).join(', ') || '—'}</b><span>Public holidays worked</span><b className="text-right text-white">{summary.hari_kerja_cuti_umum ?? 0}</b><span>Public holiday OT hours</span><b className="text-right text-white">{summary.jam_ot_cuti_umum ?? 0}</b></div>
+            {summary.problems?.length > 0 && <div className="mt-3 rounded-xl bg-ember/10 p-3 text-xs text-ember"><b>Check attendance:</b><ul className="mt-1 list-disc pl-4">{summary.problems.map((p) => <li key={p}>{p}</li>)}</ul></div>}</div>
+          <div className="grid gap-4 rounded-2xl border border-white/10 p-4"><h3 className="text-xs font-black uppercase tracking-[.2em] text-electric">Admin review</h3>
+            <div className="grid gap-4 sm:grid-cols-2"><Field label="Normal-day OT hours"><Input disabled={locked} type="number" min="0" step="0.25" value={adj.jam_ot_biasa} onChange={update('jam_ot_biasa')} /></Field><Field label="Sunday hours" hint="One value per Sunday worked, comma separated"><Input disabled={locked} value={adj.jam_normal_hari_rehat} onChange={update('jam_normal_hari_rehat')} placeholder="4, 8" /></Field></div>
+            <div className="grid gap-4 sm:grid-cols-2"><Field label="Public holidays worked (days)"><Input disabled={locked} type="number" min="0" step="1" value={adj.hari_kerja_cuti_umum} onChange={update('hari_kerja_cuti_umum')} /></Field><Field label="Public holiday OT hours"><Input disabled={locked} type="number" min="0" step="0.25" value={adj.jam_ot_cuti_umum} onChange={update('jam_ot_cuti_umum')} /></Field></div>
+            <div className="grid gap-4 sm:grid-cols-3"><Field label="Bonus / other allowance (RM)"><Input disabled={locked} type="number" min="0" step="0.01" value={adj.elaun_lain_atau_bonus} onChange={update('elaun_lain_atau_bonus')} /></Field><Field label="Other deductions (RM)"><Input disabled={locked} type="number" min="0" step="0.01" value={adj.potongan_lain} onChange={update('potongan_lain')} /></Field><Field label="AL encashed (days)"><Input disabled={locked} type="number" min="0" step="0.5" value={adj.baki_cuti_tahunan_tunai} onChange={update('baki_cuti_tahunan_tunai')} /></Field></div>
+            <Field label="Note"><Input disabled={locked} value={adj.catatan || ''} onChange={update('catatan')} placeholder="Reason for any change" /></Field>
+            {invalid && <div className="rounded-2xl bg-red-400/10 p-3 text-sm text-red-100">All values must be positive numbers.</div>}
+          </div>
+        </div>
+        <div className="grid content-start gap-3">
+          <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap rounded-2xl border border-white/10 bg-ink/70 p-4 font-mono text-xs leading-relaxed text-slate-200">{preview ? preview.slip : '—'}</pre>
+          {error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
+          {!locked && <div className="flex gap-2"><Button variant="secondary" className="flex-1" onClick={onClose}>Cancel</Button><Button className="flex-1" disabled={busy || !preview} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button></div>}
+        </div>
+      </div>
+    </Card>
+  </div>
+}
+
+export default function PayrollRuns({ staff, profiles }) {
+  const [runs, setRuns] = useState([])
+  const [selectedId, setSelectedId] = useState(null)
+  const [items, setItems] = useState([])
+  const [context, setContext] = useState({ upl: {}, holidays: [] })
+  const [month, setMonth] = useState(currentMonth())
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [editing, setEditing] = useState(null)
+  const selected = runs.find((r) => r.id === selectedId)
+  const people = useMemo(() => Object.fromEntries(staff.map((p) => [p.id, p])), [staff])
+
+  async function loadRuns(selectId) {
+    const { data, error: loadError } = await supabase.from('payroll_runs').select('*').order('period', { ascending: false })
+    if (loadError) { setError(loadError.message); return }
+    setRuns(data || [])
+    if (selectId !== undefined) setSelectedId(selectId)
+    else if (!selectedId && data?.length) setSelectedId(data[0].id)
+  }
+  useEffect(() => { loadRuns() }, [])
+
+  async function loadMonthData(monthKey) {
+    const { start, end } = monthRange(monthKey)
+    // Fetch a day either side: attendance is grouped by Malaysia-time date.
+    const from = new Date(`${start}T00:00:00+08:00`); from.setUTCDate(from.getUTCDate() - 1)
+    const to = new Date(`${end}T23:59:59+08:00`); to.setUTCDate(to.getUTCDate() + 1)
+    const [att, leaves, hols] = await Promise.all([
+      supabase.from('attendance').select('staff_id, type, timestamp').gte('timestamp', from.toISOString()).lte('timestamp', to.toISOString()).limit(20000),
+      supabase.from('leave_requests').select('staff_id, type, status, start_date, end_date').eq('type', 'UPL').eq('status', 'Approved').lte('start_date', end).gte('end_date', start),
+      supabase.from('payroll_public_holidays').select('holiday_date, name, verified').gte('holiday_date', start).lte('holiday_date', end),
+    ])
+    const loadError = att.error || leaves.error || hols.error
+    if (loadError) throw new Error(loadError.message)
+    return { attendance: att.data || [], leaves: leaves.data || [], holidays: hols.data || [] }
+  }
+
+  async function loadItems(run) {
+    if (!run) { setItems([]); return }
+    const monthKey = run.period.slice(0, 7)
+    const [{ data, error: loadError }, monthData] = await Promise.all([supabase.from('payroll_items').select('*').eq('run_id', run.id), loadMonthData(monthKey).catch((e) => ({ error: e }))])
+    if (loadError) { setError(loadError.message); return }
+    setItems(data || [])
+    if (!monthData.error) setContext({ holidays: monthData.holidays, upl: Object.fromEntries(staff.map((p) => [p.id, countUplDays(monthData.leaves, p.id, monthKey)])) })
+  }
+  useEffect(() => { loadItems(selected) }, [selectedId, runs, staff.length])
+
+  async function generate(run, keepAdjustments) {
+    setBusy('Calculating…'); setError(''); setNotice('')
+    try {
+      const monthKey = run.period.slice(0, 7)
+      const { attendance, leaves, holidays } = await loadMonthData(monthKey)
+      const holidayDates = new Set(holidays.map((h) => h.holiday_date))
+      const existing = Object.fromEntries(items.filter((i) => i.run_id === run.id).map((i) => [i.staff_id, i]))
+      const skipped = []
+      const rows = []
+      for (const person of staff.filter((p) => p.role === 'staff')) {
+        const profile = profiles[person.id]
+        if (!profile) { if (person.is_active !== false) skipped.push(`${person.nickname || person.full_name}: no salary profile`); continue }
+        if (!employedInMonth(profile, monthKey)) continue
+        if (person.is_active === false && !profile.date_left) { skipped.push(`${person.nickname || person.full_name}: inactive with no date left`); continue }
+        const summary = summarizeAttendance(attendance.filter((a) => a.staff_id === person.id), { hoursPerDay: Number(profile.working_hours_per_day), holidayDates, month: monthKey })
+        const adjustments = keepAdjustments && existing[person.id] ? existing[person.id].inputs.adjustments : defaultAdjustments(summary)
+        rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, monthKey), summary, adjustments }).row)
+      }
+      const staleIds = Object.values(existing).filter((i) => !rows.some((r) => r.staff_id === i.staff_id)).map((i) => i.id)
+      if (staleIds.length) { const { error: delError } = await supabase.from('payroll_items').delete().in('id', staleIds); if (delError) throw new Error(delError.message) }
+      if (rows.length) { const { error: upError } = await supabase.from('payroll_items').upsert(rows, { onConflict: 'run_id,staff_id' }); if (upError) throw new Error(upError.message) }
+      setNotice(`${rows.length} staff calculated.${skipped.length ? ` Skipped: ${skipped.join('; ')}.` : ''}`)
+      await loadItems(run)
+    } catch (e) { setError(e.message) } finally { setBusy('') }
+  }
+
+  async function createRun() {
+    setError(''); setNotice('')
+    const { period } = monthRange(month)
+    if (runs.some((r) => r.period === period)) { setSelectedId(runs.find((r) => r.period === period).id); setError(`A run for ${monthLabel(period)} already exists.`); return }
+    setBusy('Creating…')
+    const { data, error: createError } = await supabase.from('payroll_runs').insert({ period }).select().single()
+    setBusy('')
+    if (createError) { setError(createError.message); return }
+    await loadRuns(data.id)
+    await generate(data, false)
+  }
+
+  async function finalise() {
+    const blocked = items.filter((i) => i.blocked)
+    if (blocked.length) { setError(`${blocked.length} payslip(s) are blocked. Fix them before finalising.`); return }
+    const unverified = context.holidays.filter((h) => !h.verified)
+    const extra = unverified.length ? `\n\nWarning: ${unverified.length} unverified public holiday(s) this month.` : ''
+    if (!window.confirm(`Finalise payroll for ${monthLabel(selected.period)}? It will be locked and cannot be edited.${extra}`)) return
+    setBusy('Finalising…')
+    const { error: finError } = await supabase.from('payroll_runs').update({ status: 'finalised' }).eq('id', selected.id)
+    setBusy('')
+    if (finError) { setError(finError.message); return }
+    setNotice('Payroll finalised and locked.'); loadRuns(selected.id)
+  }
+
+  async function deleteDraft() {
+    if (!window.confirm(`Delete the draft payroll for ${monthLabel(selected.period)}?`)) return
+    const { error: delError } = await supabase.from('payroll_runs').delete().eq('id', selected.id)
+    if (delError) { setError(delError.message); return }
+    setSelectedId(null); setItems([]); loadRuns(null)
+  }
+
+  const totals = items.reduce((t, i) => ({ gross: t.gross + Number(i.gross_pay), ded: t.ded + Number(i.total_deductions), net: t.net + Number(i.net_pay), employer: t.employer + Number(i.employer_epf) + Number(i.employer_socso) + Number(i.employer_eis) }), { gross: 0, ded: 0, net: 0, employer: 0 })
+  const locked = selected?.status === 'finalised'
+  const sorted = [...items].sort((a, b) => String(people[a.staff_id]?.nickname || '').localeCompare(String(people[b.staff_id]?.nickname || '')))
+
+  return <div className="grid gap-5">
+    <Card>
+      <div className="flex flex-wrap items-end justify-between gap-4"><div><h2 className="text-xl font-black text-white">Payroll runs</h2><p className="mt-1 text-sm text-slate-500">Calculated from attendance, approved UPL, public holidays and salary profiles. Review, then finalise.</p></div>
+        <div className="flex flex-wrap items-end gap-2"><Field label="Month"><Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></Field><Button disabled={Boolean(busy) || !month} onClick={createRun}><Calculator size={16} /> Create draft</Button></div></div>
+      {runs.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{runs.map((r) => <button key={r.id} onClick={() => setSelectedId(r.id)} className={`flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-bold ${r.id === selectedId ? 'bg-electric text-ink' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}>{monthLabel(r.period)} {r.status === 'finalised' && <Lock size={13} />}</button>)}</div>}
+      {busy && <div className="mt-4 text-sm text-electric">{busy}</div>}
+      {error && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
+      {notice && <div className="mt-4 rounded-2xl border border-lime/20 bg-lime/10 p-3 text-sm text-lime">{notice}</div>}
+    </Card>
+
+    {!selected ? <Card><Empty icon={Calculator} title="No payroll run selected" text="Pick a month and create a draft run." /></Card> : <Card>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-3"><h2 className="text-xl font-black text-white">{monthLabel(selected.period)}</h2><Badge tone={locked ? 'green' : 'amber'}>{locked ? 'Finalised' : 'Draft'}</Badge></div>
+        {!locked && <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={Boolean(busy)} onClick={() => generate(selected, true)}><RefreshCw size={15} /> Recalculate</Button><Button variant="danger" disabled={Boolean(busy)} onClick={deleteDraft}><Trash2 size={15} /> Delete draft</Button><Button disabled={Boolean(busy) || !items.length} onClick={finalise}><Lock size={15} /> Finalise</Button></div>}</div>
+      {context.holidays.some((h) => !h.verified) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />This month has unverified public holidays: {context.holidays.filter((h) => !h.verified).map((h) => `${h.name} (${h.holiday_date})`).join(', ')}.</div>}
+      <div className="mt-5 grid gap-4 sm:grid-cols-4">{[['Gross pay', totals.gross], ['Employee deductions', totals.ded], ['Net pay', totals.net], ['Employer EPF/SOCSO/EIS', totals.employer]].map(([label, value]) => <div key={label} className="rounded-2xl bg-white/[.04] p-4"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</div><div className="mt-2 text-xl font-black text-white">{rm(value)}</div></div>)}</div>
+      <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Staff</th><th className="pb-3">Days</th><th className="pb-3">OT</th><th className="pb-3 text-right">Gross</th><th className="pb-3 text-right">Deductions</th><th className="pb-3 text-right">Net pay</th><th className="pb-3">Status</th><th className="pb-3 text-right">Action</th></tr></thead>
+        <tbody className="divide-y divide-white/5">{sorted.map((item) => {
+          const person = people[item.staff_id] || {}
+          const ot = Number(item.result?.pendapatan?.ot_hari_biasa || 0) + Number(item.result?.pendapatan?.ot_hari_rehat_dan_cuti_umum || 0)
+          const realWarnings = (item.warnings || []).filter((w) => !w.startsWith('PCB ialah ANGGARAN') && !w.startsWith('Jadual PERKESO/SIP rasmi'))
+          return <tr key={item.id}><td className="py-3"><div className="font-bold text-white">{person.nickname || person.full_name || '—'}</div>{item.inputs?.adjustments?.catatan && <div className="text-xs text-slate-500">{item.inputs.adjustments.catatan}</div>}</td><td className="py-3 text-slate-300">{item.attendance_summary?.days_worked ?? 0}</td><td className="py-3 text-slate-300">{rm(ot)}</td><td className="py-3 text-right text-white">{rm(item.gross_pay)}</td><td className="py-3 text-right text-slate-300">{rm(item.total_deductions)}</td><td className="py-3 text-right font-black text-white">{rm(item.net_pay)}</td>
+            <td className="py-3">{item.blocked ? <Badge tone="red">Blocked</Badge> : realWarnings.length || item.attendance_summary?.problems?.length ? <Badge tone="amber">Check</Badge> : <Badge tone="green">OK</Badge>}</td>
+            <td className="py-3 text-right"><Button variant="secondary" className="min-h-9" onClick={() => setEditing(item)}><Pencil size={14} /> {locked ? 'View' : 'Review'}</Button></td></tr>
+        })}</tbody></table>
+        {!items.length && <Empty icon={Calculator} title="No payslips yet" text="Click Recalculate to compute this month." />}</div>
+      <p className="mt-4 text-xs text-slate-500">PCB is an estimate: confirm with the LHDN e-PCB calculator. PERKESO/SIP use the official perkeso.gov.my tables (pending your confirmation). Pay by the 7th of next month (s.19 Employment Act 1955).</p>
+    </Card>}
+
+    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
+  </div>
+}
