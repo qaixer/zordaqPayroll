@@ -1,4 +1,5 @@
 // Printable payslips: opens a print-ready window; the browser's "Save as PDF" produces the PDF.
+import { totalPackage } from './meal.js'
 export const COMPANY_NAME = 'Zordaq Motorsports JB'
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -24,7 +25,7 @@ function previousPeriod(period) {
   return d.toISOString().slice(0, 10)
 }
 
-function payslipHtml({ item, person, profile, period, payDate, company }) {
+export function payslipHtml({ item, person, profile, period, payDate, company }) {
   const r = item.result || {}
   const p = r.pendapatan || {}
   const d = r.potongan_pekerja || {}
@@ -48,6 +49,9 @@ function payslipHtml({ item, person, profile, period, payDate, company }) {
   ].filter(([, v]) => Number(v || 0) !== 0)
   const row = ([label, value]) => `<tr><td>${escapeHtml(label)}</td><td class="num">${rm(value)}</td></tr>`
   const summary = item.attendance_summary || {}
+  const meal = Number(item.meal_benefit || 0)
+  // Information only: not part of gross pay, net pay or any statutory contribution.
+  const benefits = meal > 0 ? `<table class="list benefits"><thead><tr><th colspan="2">Other benefits (information only)</th></tr></thead><tbody>${row(['Lunch meal benefit (non-taxable)', meal])}</tbody><tfoot><tr><td>Total package this month (gross pay + meal benefit)</td><td class="num">${rm(totalPackage({ gross_pay: p.gaji_kasar, meal_benefit: meal }))}</td></tr></tfoot></table>` : ''
   return `<section class="slip">
     <header><div>${companyHeader(company)}</div><div class="right"><div class="tag">CONFIDENTIAL</div><div class="period">Payslip<br><b>${escapeHtml(periodLabel(period))}</b>${payDate ? `<br>Pay date: <b>${escapeHtml(dayLabel(payDate))}</b>` : ''}</div></div></header>
     <table class="info"><tr><th>Name</th><td>${escapeHtml(person.full_name || person.nickname)}</td><th>Employee no.</th><td>${escapeHtml(profile.employee_no || '—')}</td></tr>
@@ -59,6 +63,7 @@ function payslipHtml({ item, person, profile, period, payDate, company }) {
       <table class="list"><thead><tr><th>Deductions</th><th class="num">Amount</th></tr></thead><tbody>${deductions.map(row).join('') || '<tr><td colspan="2" class="muted">None</td></tr>'}</tbody><tfoot><tr><td>Total deductions</td><td class="num">${rm(d.jumlah)}</td></tr></tfoot></table></div>
     <div class="net"><span>NET PAY</span><b>${rm(r.gaji_bersih)}</b></div>
     <table class="list employer"><thead><tr><th colspan="2">Employer contributions (not deducted from pay)</th></tr></thead><tbody>${row(['EPF (KWSP)', m.kwsp])}${row(['SOCSO (PERKESO)', m.perkeso])}${row(['EIS (SIP)', m.sip])}</tbody></table>
+    ${benefits}
     <p class="foot">Wages must be paid no later than the 7th day of the following month (Section 19, Employment Act 1955). This is a computer-generated payslip.</p>
   </section>`
 }
@@ -74,7 +79,7 @@ const STYLE = `
   .list th, .list td { padding: 5px 6px; border-bottom: 1px solid #ddd; text-align: left; } .list thead th { background: #f2f2f2; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
   .list tfoot td { font-weight: 800; border-top: 2px solid #111; border-bottom: 0; } .num { text-align: right !important; white-space: nowrap; }
   .net { display: flex; justify-content: space-between; align-items: center; margin: 14px 0; padding: 10px 12px; border: 2px solid #111; font-size: 15px; } .net b { font-size: 20px; }
-  .employer { margin-top: 6px; } .foot { margin-top: 14px; font-size: 10px; color: #555; }
+  .employer, .benefits { margin-top: 6px; } .benefits tfoot td { font-weight: 600; border-top: 1px solid #111; } .foot { margin-top: 14px; font-size: 10px; color: #555; }
   @media print { @page { size: A4; margin: 8mm; } .slip { padding: 0; } }
 `
 

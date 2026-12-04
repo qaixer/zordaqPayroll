@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Calculator, Download, Lock, Pencil, Printer, RefreshCw, Trash2, X } from 'lucide-react'
 import { printPayslips } from '../lib/payroll/payslip.js'
+import { allocateMealBenefit, totalPackage } from '../lib/payroll/meal.js'
 import { REPORTS, downloadCsv } from '../lib/payroll/reports.js'
 import { loadCompany } from './CompanySettings'
 import { supabase } from '../lib/supabase'
@@ -51,7 +52,9 @@ function ItemEditor({ item, person, profile, run, uplDays, company, onClose, onS
   // A finalised payslip always shows the stored result, never a recalculation from today's profile.
   const preview = useMemo(() => {
     if (locked) return { row: item, slip: janaSlipTeks(item.result) }
-    return invalid ? null : computeItem({ runId: run.id, person, profile, month, uplDays, summary: item.attendance_summary, adjustments: parsed, pcbYtd: item.inputs?.pcb_terkumpul })
+    if (invalid) return null
+    const computed = computeItem({ runId: run.id, person, profile, month, uplDays, summary: item.attendance_summary, adjustments: parsed, pcbYtd: item.inputs?.pcb_terkumpul })
+    return { ...computed, printRow: { ...computed.row, meal_benefit: item.meal_benefit } }
   }, [locked, item, invalid, parsed, run.id, person, profile, month, uplDays])
   const update = (key) => (event) => setAdj((prev) => ({ ...prev, [key]: event.target.value }))
   const summary = item.attendance_summary || {}
@@ -83,8 +86,9 @@ function ItemEditor({ item, person, profile, run, uplDays, company, onClose, onS
         </div>
         <div className="grid content-start gap-3">
           <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap rounded-2xl border border-white/10 bg-ink/70 p-4 font-mono text-xs leading-relaxed text-slate-200">{preview ? preview.slip : '—'}</pre>
+          {Number(item.meal_benefit) > 0 && <div className="rounded-2xl border border-white/10 p-3 text-sm text-slate-300"><div className="flex justify-between"><span>Lunch meal benefit (info only)</span><b className="text-white">{rm(item.meal_benefit)}</b></div>{preview && <div className="mt-1 flex justify-between text-xs text-slate-500"><span>Total package (gross + meal)</span><span>{rm(totalPackage({ gross_pay: preview.row.gross_pay, meal_benefit: item.meal_benefit }))}</span></div>}</div>}
           {error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
-          <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.row, person, profile }], run, company); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
+          <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.printRow || preview.row, person, profile }], run, company); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
           {!locked && <div className="flex gap-2"><Button variant="secondary" className="flex-1" onClick={onClose}>Cancel</Button><Button className="flex-1" disabled={busy || !preview} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button></div>}
         </div>
       </div>
@@ -180,6 +184,8 @@ export default function PayrollRuns({ staff, profiles }) {
         const pcbYtd = pcbYearToDate(priorItems.filter((p) => p.staff_id === person.id))
         rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, varMonth), summary, adjustments, pcbYtd }).row)
       }
+      const meal = allocateMealBenefit(run.meal_cost, rows.map((r) => ({ staff_id: r.staff_id, days_worked: r.attendance_summary?.days_worked })))
+      for (const r of rows) r.meal_benefit = meal[r.staff_id] || 0
       if (pendingDrafts.length) skipped.push(`PCB year-to-date ignores unfinalised earlier months (${pendingDrafts.join(', ')}); finalise them in order`)
       const staleIds = Object.values(existing).filter((i) => !rows.some((r) => r.staff_id === i.staff_id)).map((i) => i.id)
       if (staleIds.length) { const { error: delError } = await supabase.from('payroll_items').delete().in('id', staleIds); if (delError) throw new Error(delError.message) }
@@ -222,6 +228,27 @@ export default function PayrollRuns({ staff, profiles }) {
     setNotice(`Pay date set to ${formatDay(value)}.`); loadRuns(selected.id)
   }
 
+  async function saveMealCost(raw) {
+    const value = String(raw ?? '').trim() === '' ? null : Number(raw)
+    if (value !== null && (!Number.isFinite(value) || value < 0)) { setError('Meal cost must be a positive amount or blank.'); return }
+    const rounded = value === null ? null : Math.round((value + Number.EPSILON) * 100) / 100
+    if (rounded === (selected.meal_cost === null || selected.meal_cost === undefined ? null : Number(selected.meal_cost))) return
+    setError(''); setBusy('Saving meal cost…')
+    try {
+      const { error: runError } = await supabase.from('payroll_runs').update({ meal_cost: rounded }).eq('id', selected.id)
+      if (runError) throw new Error(runError.message)
+      const meal = allocateMealBenefit(rounded, items.map((i) => ({ staff_id: i.staff_id, days_worked: i.attendance_summary?.days_worked })))
+      for (const i of items) {
+        const next = meal[i.staff_id] || 0
+        if (Number(i.meal_benefit || 0) === next) continue
+        const { error: itemError } = await supabase.from('payroll_items').update({ meal_benefit: next }).eq('id', i.id)
+        if (itemError) throw new Error(itemError.message)
+      }
+      setNotice(rounded === null ? 'Meal cost cleared.' : `Meal cost ${rm(rounded)} shared by days worked.`)
+      await loadRuns(selected.id)
+    } catch (e) { setError(e.message) } finally { setBusy('') }
+  }
+
   async function deleteDraft() {
     if (!window.confirm(`Delete the draft payroll for ${monthLabel(selected.period)}?`)) return
     const { error: delError } = await supabase.from('payroll_runs').delete().eq('id', selected.id)
@@ -229,7 +256,7 @@ export default function PayrollRuns({ staff, profiles }) {
     setSelectedId(null); setItems([]); loadRuns(null)
   }
 
-  const totals = items.reduce((t, i) => ({ gross: t.gross + Number(i.gross_pay), ded: t.ded + Number(i.total_deductions), net: t.net + Number(i.net_pay), employer: t.employer + Number(i.employer_epf) + Number(i.employer_socso) + Number(i.employer_eis) }), { gross: 0, ded: 0, net: 0, employer: 0 })
+  const totals = items.reduce((t, i) => ({ gross: t.gross + Number(i.gross_pay), ded: t.ded + Number(i.total_deductions), net: t.net + Number(i.net_pay), employer: t.employer + Number(i.employer_epf) + Number(i.employer_socso) + Number(i.employer_eis), meal: t.meal + Number(i.meal_benefit || 0) }), { gross: 0, ded: 0, net: 0, employer: 0, meal: 0 })
   const locked = selected?.status === 'finalised'
   const sorted = [...items].sort((a, b) => String(people[a.staff_id]?.nickname || '').localeCompare(String(people[b.staff_id]?.nickname || '')))
 
@@ -246,19 +273,21 @@ export default function PayrollRuns({ staff, profiles }) {
     {!selected ? <Card><Empty icon={Calculator} title="No payroll run selected" text="Pick a month and create a draft run." /></Card> : <Card>
       <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-3"><h2 className="text-xl font-black text-white">{monthLabel(selected.period)}</h2><Badge tone={locked ? 'green' : 'amber'}>{locked ? 'Finalised' : 'Draft'}</Badge></div>
         {!locked && <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={Boolean(busy)} onClick={() => generate(selected, true)}><RefreshCw size={15} /> Recalculate</Button><Button variant="danger" disabled={Boolean(busy)} onClick={deleteDraft}><Trash2 size={15} /> Delete draft</Button><Button disabled={Boolean(busy) || !items.length} onClick={finalise}><Lock size={15} /> Finalise</Button></div>}</div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <div className="rounded-2xl bg-white/[.04] p-4 text-sm"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Pay date</div>{locked ? <div className="mt-2 font-black text-white">{formatDay(selected.pay_date)}</div> : <Input type="date" className="mt-2" defaultValue={selected.pay_date} key={selected.pay_date} onBlur={(e) => savePayDate(e.target.value)} />}
           {(dayOfWeek(selected.pay_date) === REST_DAY || payDayHoliday) && <div className="mt-2 text-xs text-ember">{payDayHoliday ? `${payDayHoliday} (public holiday)` : 'Falls on a Sunday'}: consider paying on the working day before.</div>}</div>
         <div className="rounded-2xl bg-white/[.04] p-4 text-sm"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Basic salary for</div><div className="mt-2 font-black text-white">{monthLabel(selected.period)}</div><div className="mt-1 text-xs text-slate-400">OT, Sunday, public holiday and UPL from <b className="text-slate-200">{monthLabel(`${variablesMonthOf(selected)}-01`)}</b></div></div>
+        <div className="rounded-2xl bg-white/[.04] p-4 text-sm"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Staff meal cost this month (RM)</div>{locked ? <div className="mt-2 font-black text-white">{selected.meal_cost === null || selected.meal_cost === undefined ? '—' : rm(selected.meal_cost)}</div> : <Input type="number" min="0" step="0.01" className="mt-2" placeholder="Optional" defaultValue={selected.meal_cost ?? ''} key={`meal-${selected.id}-${selected.meal_cost}`} onBlur={(e) => saveMealCost(e.target.value)} />}
+          <div className="mt-2 text-xs text-slate-400">Shared by days worked, rounded to RM. Shown on payslips as information only: not in gross, net, EPF, SOCSO, EIS or PCB.{totals.meal > 0 && <> Allocated: <b className="text-slate-200">{rm(totals.meal)}</b></>}</div></div>
       </div>
       {context.holidays.some((h) => !h.verified) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />The OT/UPL month has unverified public holidays: {context.holidays.filter((h) => !h.verified).map((h) => `${h.name} (${h.holiday_date})`).join(', ')}.</div>}
       <div className="mt-5 grid gap-4 sm:grid-cols-4">{[['Gross pay', totals.gross], ['Employee deductions', totals.ded], ['Net pay', totals.net], ['Employer EPF/SOCSO/EIS', totals.employer]].map(([label, value]) => <div key={label} className="rounded-2xl bg-white/[.04] p-4"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</div><div className="mt-2 text-xl font-black text-white">{rm(value)}</div></div>)}</div>
-      <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Staff</th><th className="pb-3">Days</th><th className="pb-3">OT</th><th className="pb-3 text-right">Gross</th><th className="pb-3 text-right">Deductions</th><th className="pb-3 text-right">Net pay</th><th className="pb-3">Status</th><th className="pb-3 text-right">Action</th></tr></thead>
+      <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Staff</th><th className="pb-3">Days</th><th className="pb-3">OT</th><th className="pb-3">Meal (info)</th><th className="pb-3 text-right">Gross</th><th className="pb-3 text-right">Deductions</th><th className="pb-3 text-right">Net pay</th><th className="pb-3">Status</th><th className="pb-3 text-right">Action</th></tr></thead>
         <tbody className="divide-y divide-white/5">{sorted.map((item) => {
           const person = people[item.staff_id] || {}
           const ot = Number(item.result?.pendapatan?.ot_hari_biasa || 0) + Number(item.result?.pendapatan?.ot_hari_rehat_dan_cuti_umum || 0)
           const realWarnings = (item.warnings || []).filter((w) => !w.startsWith('PCB ialah ANGGARAN') && !w.startsWith('Jadual PERKESO/SIP rasmi'))
-          return <tr key={item.id}><td className="py-3"><div className="font-bold text-white">{person.nickname || person.full_name || '—'}</div>{item.inputs?.adjustments?.catatan && <div className="text-xs text-slate-500">{item.inputs.adjustments.catatan}</div>}</td><td className="py-3 text-slate-300">{item.attendance_summary?.days_worked ?? 0}</td><td className="py-3 text-slate-300">{rm(ot)}</td><td className="py-3 text-right text-white">{rm(item.gross_pay)}</td><td className="py-3 text-right text-slate-300">{rm(item.total_deductions)}</td><td className="py-3 text-right font-black text-white">{rm(item.net_pay)}</td>
+          return <tr key={item.id}><td className="py-3"><div className="font-bold text-white">{person.nickname || person.full_name || '—'}</div>{item.inputs?.adjustments?.catatan && <div className="text-xs text-slate-500">{item.inputs.adjustments.catatan}</div>}</td><td className="py-3 text-slate-300">{item.attendance_summary?.days_worked ?? 0}</td><td className="py-3 text-slate-300">{rm(ot)}</td><td className="py-3 text-slate-400">{Number(item.meal_benefit) > 0 ? rm(item.meal_benefit) : '—'}</td><td className="py-3 text-right text-white">{rm(item.gross_pay)}</td><td className="py-3 text-right text-slate-300">{rm(item.total_deductions)}</td><td className="py-3 text-right font-black text-white">{rm(item.net_pay)}</td>
             <td className="py-3">{item.blocked ? <Badge tone="red">Blocked</Badge> : realWarnings.length || item.attendance_summary?.problems?.length ? <Badge tone="amber">Check</Badge> : <Badge tone="green">OK</Badge>}</td>
             <td className="py-3 text-right"><Button variant="secondary" className="min-h-9" onClick={() => setEditing(item)}><Pencil size={14} /> {locked ? 'View' : 'Review'}</Button></td></tr>
         })}</tbody></table>
