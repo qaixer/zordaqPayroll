@@ -22,19 +22,19 @@ test('monthRange handles 28/30/31 day months', () => {
 test('normal day OT, Sunday rest day, public holiday', () => {
   // 2026-11-02 is Monday, 2026-11-08 is Sunday, 2026-11-10 marked as holiday (Tuesday)
   const records = [...rec('2026-11-02', '09:00', '19:30'), ...rec('2026-11-03', '09:00', '17:00'), ...rec('2026-11-08', '09:00', '13:00'), ...rec('2026-11-10', '09:00', '19:00')]
-  const s = summarizeAttendance(records, { hoursPerDay: 8, holidayDates: new Set(['2026-11-10']), month: '2026-11' })
+  const s = summarizeAttendance(records, { hoursPerDay: 7.5, holidayDates: new Set(['2026-11-10']), month: '2026-11' })
   assert.equal(s.days_worked, 4)
-  assert.equal(s.jam_ot_biasa, 2.5) // Monday 10.5h - 8
-  assert.deepEqual(s.jam_normal_hari_rehat, [4]) // Sunday 4h
+  assert.equal(s.jam_ot_biasa, 2) // Monday 10.5h - 1h break - 7.5
+  assert.deepEqual(s.jam_normal_hari_rehat, [3]) // Sunday 4h - 1h break
   assert.equal(s.hari_kerja_cuti_umum, 1)
-  assert.equal(s.jam_ot_cuti_umum, 2) // 10h - 8
+  assert.equal(s.jam_ot_cuti_umum, 1.5) // 10h - 1h break - 7.5
   assert.equal(s.problems.length, 0)
 })
 
 test('late-night clock in uses Malaysia date, records outside month ignored', () => {
   const records = [{ type: 'in', timestamp: '2026-10-31T23:30:00+08:00' }, { type: 'out', timestamp: '2026-11-01T00:30:00+08:00' }, ...rec('2026-11-04', '08:00', '16:00')]
-  const s = summarizeAttendance(records, { hoursPerDay: 8, month: '2026-11' })
-  assert.equal(s.days.find((d) => d.date === '2026-11-04').hours, 8)
+  const s = summarizeAttendance(records, { hoursPerDay: 7.5, month: '2026-11' })
+  assert.equal(s.days.find((d) => d.date === '2026-11-04').hours, 6) // counted from 09:00, minus 1h break
   assert.ok(s.problems.some((p) => p.startsWith('2026-11-01'))) // out without matching in on 1 Nov
 })
 
@@ -67,11 +67,11 @@ test('end to end: attendance -> engine input -> payslip', () => {
   const summary = summarizeAttendance(records, { hoursPerDay: 8, month: '2026-11' })
   const profile = { basic_salary: '2600', fixed_allowance: '200', working_hours_per_day: '8', is_manual_worker: false, epf_eligible: true, socso_eligible: true, eis_eligible: true, marital_status: 'berkahwin', spouse_has_income: true, children_count: 2 }
   const input = buildEngineInput({ person: { full_name: 'Test Staff' }, profile, month: '2026-11', uplDays: 1, adjustments: defaultAdjustments(summary) })
-  assert.equal(input.jam_ot_biasa, 2)
+  assert.equal(input.jam_ot_biasa, 1) // 10h - 1h break - 8h
   assert.equal(input.status_perkahwinan, 'bujang') // spouse has income -> no spouse relief
   const result = keJson(kiraPayroll(input))
   assert.equal(result.kadar.hrp, '12.50')
-  assert.equal(result.pendapatan.ot_hari_biasa, '37.50') // 2h x 12.50 x 1.5
+  assert.equal(result.pendapatan.ot_hari_biasa, '18.75') // 1h x 12.50 x 1.5
   assert.equal(result.pendapatan.tolak_upl, '86.67') // 2600 / 30
 })
 
@@ -102,6 +102,41 @@ test('UPL from the previous month uses that month\'s daily rate', () => {
   // Pay month Dec (31 days), UPL 2 days in Nov (30 days): deduction = 2600 / 30 x 2 = 173.33
   const dec = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'U' }, profile, month: '2026-12', uplDays: 2, adjustments, variablesMonth: '2026-11' })))
   assert.equal(dec.pendapatan.tolak_upl, '173.33')
+})
+
+// OT by working hours: 09:00-18:00, 60-minute break, 7.5 normal hours, 15-minute blocks rounded down.
+const otOf = (inTime, outTime, opts = {}) => summarizeAttendance(rec('2026-11-02', inTime, outTime), { hoursPerDay: 7.5, month: '2026-11', otEligible: true, workHours: { work_start: '09:00', work_end: '18:00', break_minutes: 60 }, ...opts }).jam_ot_biasa
+
+test('a) on time in, on time out = OT 30 minutes', () => assert.equal(otOf('09:00', '18:00'), 0.5))
+test('b) 10 minutes late, out on time = OT 15 minutes (20 min rounded down)', () => assert.equal(otOf('09:10', '18:00'), 0.25))
+test('c) 30 minutes late = OT 0', () => assert.equal(otOf('09:30', '18:00'), 0))
+test('d) on time in, 1 hour late out = OT 1h30', () => assert.equal(otOf('09:00', '19:00'), 1.5))
+test('e) staff not eligible for OT = OT 0, no rest day or holiday pay', () => {
+  const records = [...rec('2026-11-02', '09:00', '19:00'), ...rec('2026-11-08', '09:00', '18:00'), ...rec('2026-11-10', '09:00', '19:00')]
+  const s = summarizeAttendance(records, { hoursPerDay: 7.5, holidayDates: new Set(['2026-11-10']), month: '2026-11', otEligible: false })
+  assert.equal(s.jam_ot_biasa, 0)
+  assert.deepEqual(s.jam_normal_hari_rehat, [])
+  assert.equal(s.hari_kerja_cuti_umum, 0)
+  assert.equal(s.jam_ot_cuti_umum, 0)
+  assert.equal(s.days_worked, 3)
+})
+test('early clock in counts from work start', () => assert.equal(otOf('08:30', '18:00'), 0.5))
+test('clock in without clock out: listed in problems, no OT that day', () => {
+  const records = [...rec('2026-11-02', '09:00', '19:00'), { type: 'in', timestamp: at('2026-11-03', '09:00') }]
+  const s = summarizeAttendance(records, { hoursPerDay: 7.5, month: '2026-11' })
+  assert.equal(s.jam_ot_biasa, 1.5)
+  assert.equal(s.problems.length, 1)
+  assert.ok(s.problems[0].startsWith('2026-11-03: clock in without clock out'))
+})
+test('day with a matched pair and a dangling clock in earns no OT', () => {
+  const records = [...rec('2026-11-02', '09:00', '19:00'), { type: 'in', timestamp: at('2026-11-02', '19:30') }]
+  const s = summarizeAttendance(records, { hoursPerDay: 7.5, month: '2026-11' })
+  assert.equal(s.jam_ot_biasa, 0)
+  assert.equal(s.days.find((d) => d.date === '2026-11-02').problem, true)
+})
+test('rest day hours are floored to 15-minute blocks', () => {
+  const s = summarizeAttendance(rec('2026-11-08', '09:00', '14:10'), { hoursPerDay: 7.5, month: '2026-11' })
+  assert.deepEqual(s.jam_normal_hari_rehat, [4]) // 5h10 - 1h = 4h10 -> 4h
 })
 
 console.log(`\n${passed} tests passed`)

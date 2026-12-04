@@ -49,14 +49,47 @@ function addDays(date, amount) {
   return d.toISOString().slice(0, 10)
 }
 
+export const OT_BLOCK_MINUTES = 15
+export const DEFAULT_WORK_HOURS = { work_start: '09:00', work_end: '18:00', break_minutes: 60 }
+
+/** 'HH:MM' or 'HH:MM:SS' -> 'HH:MM' */
+export const hhmm = (time) => String(time || '').slice(0, 5)
+
+/**
+ * Minutes worked in one day under the OT rule:
+ *   start counted = MAX(clock_in, work_start); minutes = clock_out - start counted, summed over pairs,
+ *   then the break is deducted once (it has no fixed time). Never below 0.
+ */
+export function workedMinutes(pairs, { date, workStart, breakMinutes }) {
+  const startOfWork = new Date(`${date}T${hhmm(workStart)}:00+08:00`).getTime()
+  const raw = pairs.reduce((total, [clockIn, clockOut]) => {
+    const from = Math.max(new Date(clockIn).getTime(), startOfWork)
+    return total + Math.max(0, Math.floor((new Date(clockOut).getTime() - from) / 60000))
+  }, 0)
+  return Math.max(0, raw - breakMinutes)
+}
+
+/** Daily OT minutes: worked minutes above the normal day, rounded DOWN to 15-minute blocks. */
+export function otMinutes(worked, normalMinutes) {
+  const over = Math.max(0, worked - normalMinutes)
+  return Math.floor(over / OT_BLOCK_MINUTES) * OT_BLOCK_MINUTES
+}
+
 /**
  * Pairs clock-in/out records per Malaysia-time day and classifies each day as
- * normal, rest day (Sunday) or public holiday.
- * - Normal day: hours above `hoursPerDay` are OT.
- * - Rest day: total hours per day are passed to the engine (it applies the half-day / full-day / 2x rules).
- * - Public holiday: each day worked counts once (2 x ORP); hours above `hoursPerDay` are OT at 3x.
+ * normal, rest day (Sunday) or public holiday. Hours follow the working-hours rule
+ * (see `workedMinutes`); OT is in 15-minute blocks, rounded down.
+ * - Staff without OT (`otEligible` false): no OT at all, including rest day and public holiday pay.
+ * - A day with a clock-in and no clock-out (or any unmatched record) goes to `problems` and earns no OT
+ *   until the admin corrects the attendance and recalculates.
+ * - Normal day: OT above `hoursPerDay` at 1.5x.
+ * - Rest day: hours per day are passed to the engine (half-day / full-day / 2x rules, JTK).
+ * - Public holiday: each day worked counts once (2 x ORP); OT above `hoursPerDay` at 3x.
  */
-export function summarizeAttendance(records, { hoursPerDay, holidayDates = new Set(), month, restDay = REST_DAY }) {
+export function summarizeAttendance(records, { hoursPerDay, holidayDates = new Set(), month, restDay = REST_DAY, otEligible = true, workHours = DEFAULT_WORK_HOURS }) {
+  const workStart = hhmm(workHours.work_start || DEFAULT_WORK_HOURS.work_start)
+  const breakMinutes = Number(workHours.break_minutes ?? DEFAULT_WORK_HOURS.break_minutes)
+  const normalMinutes = Math.round(Number(hoursPerDay) * 60)
   const { start, end } = monthRange(month)
   const byDay = new Map()
   for (const record of [...records].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))) {
@@ -69,7 +102,7 @@ export function summarizeAttendance(records, { hoursPerDay, holidayDates = new S
   const days = []
   const problems = []
   for (const [date, list] of [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    let hours = 0
+    const pairs = []
     let openIn = null
     let unmatched = 0
     for (const record of list) {
@@ -77,25 +110,33 @@ export function summarizeAttendance(records, { hoursPerDay, holidayDates = new S
         if (openIn) unmatched += 1
         openIn = record
       } else if (record.type === 'out') {
-        if (openIn) { hours += (new Date(record.timestamp) - new Date(openIn.timestamp)) / 3600000; openIn = null } else unmatched += 1
+        if (openIn) { pairs.push([openIn.timestamp, record.timestamp]); openIn = null } else unmatched += 1
       }
     }
     if (openIn) unmatched += 1
-    if (unmatched) problems.push(`${date}: ${unmatched} clock record(s) without a matching in/out`)
+    const problem = unmatched > 0
+    if (problem) problems.push(`${date}: ${openIn ? 'clock in without clock out' : `${unmatched} clock record(s) without a matching in/out`}. No OT for this day until attendance is corrected.`)
     const kind = holidayDates.has(date) ? 'public_holiday' : dayOfWeek(date) === restDay ? 'rest_day' : 'normal'
-    days.push({ date, kind, hours: round2(hours) })
+    const minutes = workedMinutes(pairs, { date, workStart, breakMinutes })
+    const ot = problem || !otEligible ? 0 : otMinutes(minutes, normalMinutes)
+    // Rest day hours are paid by the engine in full, so floor them to whole 15-minute blocks too.
+    const restMinutes = Math.floor(minutes / OT_BLOCK_MINUTES) * OT_BLOCK_MINUTES
+    days.push({ date, kind, problem, pairs: pairs.length, hours: round2(minutes / 60), ot_hours: round2(ot / 60), rest_hours: round2(restMinutes / 60) })
   }
 
-  const worked = days.filter((day) => day.hours > 0)
-  const otOn = (kind) => round2(worked.filter((day) => day.kind === kind).reduce((total, day) => total + Math.max(0, day.hours - hoursPerDay), 0))
+  const worked = days.filter((day) => day.pairs > 0)
+  const paid = otEligible ? days.filter((day) => !day.problem && day.hours > 0) : []
+  const otOn = (kind) => round2(paid.filter((day) => day.kind === kind).reduce((total, day) => total + day.ot_hours, 0))
   return {
     days,
     problems,
+    ot_eligible: Boolean(otEligible),
+    rule: { work_start: workStart, work_end: hhmm(workHours.work_end || DEFAULT_WORK_HOURS.work_end), break_minutes: breakMinutes, normal_hours: Number(hoursPerDay), block_minutes: OT_BLOCK_MINUTES },
     days_worked: worked.length,
     total_hours: round2(worked.reduce((total, day) => total + day.hours, 0)),
     jam_ot_biasa: otOn('normal'),
-    jam_normal_hari_rehat: worked.filter((day) => day.kind === 'rest_day').map((day) => day.hours),
-    hari_kerja_cuti_umum: worked.filter((day) => day.kind === 'public_holiday').length,
+    jam_normal_hari_rehat: paid.filter((day) => day.kind === 'rest_day' && day.rest_hours > 0).map((day) => day.rest_hours),
+    hari_kerja_cuti_umum: paid.filter((day) => day.kind === 'public_holiday').length,
     jam_ot_cuti_umum: otOn('public_holiday'),
   }
 }

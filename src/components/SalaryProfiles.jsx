@@ -5,17 +5,18 @@ import { Badge, Button, Card, Checkbox, Empty, Field, Input, Select } from './ui
 
 export const MINIMUM_WAGE = 1700
 export const OT_ELIGIBILITY_LIMIT = 4000
+export const MAX_WEEKLY_HOURS = 45
 
 const TEXT_FIELDS = ['employee_no', 'ic_no', 'epf_no', 'socso_no', 'tax_no', 'bank_name', 'bank_account_no', 'bank_account_name', 'notes']
 const DATE_FIELDS = ['date_joined', 'date_left']
 const MONEY_FIELDS = ['basic_salary', 'fixed_allowance']
 const NUMBER_FIELDS = ['working_hours_per_day', 'working_days_per_week', 'children_count']
-const BOOL_FIELDS = ['is_manual_worker', 'epf_eligible', 'socso_eligible', 'eis_eligible', 'spouse_has_income']
+const BOOL_FIELDS = ['layak_ot', 'is_manual_worker', 'epf_eligible', 'socso_eligible', 'eis_eligible', 'spouse_has_income']
 const ENUM_FIELDS = ['employment_type', 'marital_status']
 
 export const EMPTY_PROFILE = {
-  employee_no: '', ic_no: '', date_joined: '', date_left: '', employment_type: 'full_time', is_manual_worker: false,
-  basic_salary: '', fixed_allowance: '0', working_hours_per_day: '8', working_days_per_week: '6',
+  employee_no: '', ic_no: '', date_joined: '', date_left: '', employment_type: 'full_time', is_manual_worker: false, layak_ot: false,
+  basic_salary: '', fixed_allowance: '0', working_hours_per_day: '7.5', working_days_per_week: '6',
   epf_no: '', socso_no: '', tax_no: '', epf_eligible: true, socso_eligible: true, eis_eligible: true,
   marital_status: 'bujang', spouse_has_income: true, children_count: '0',
   bank_name: '', bank_account_no: '', bank_account_name: '', notes: '',
@@ -29,7 +30,7 @@ export function profileWarnings(profile) {
   const warnings = []
   const basic = Number(profile.basic_salary || 0)
   if (profile.employment_type === 'full_time' && basic > 0 && basic < MINIMUM_WAGE) warnings.push(`Basic salary is below the RM${MINIMUM_WAGE.toLocaleString()} minimum wage for full-time staff.`)
-  if (basic > OT_ELIGIBILITY_LIMIT && !profile.is_manual_worker) warnings.push(`Salary above RM${OT_ELIGIBILITY_LIMIT.toLocaleString()} and not a manual worker: not entitled to statutory OT.`)
+  if (profile.layak_ot && basic > OT_ELIGIBILITY_LIMIT && !profile.is_manual_worker) warnings.push(`Salary above RM${OT_ELIGIBILITY_LIMIT.toLocaleString()} and not a manual worker: not entitled to statutory OT.`)
   if (profile.date_left && profile.date_joined && profile.date_left < profile.date_joined) warnings.push('Date left is before date joined.')
   return warnings
 }
@@ -66,6 +67,7 @@ export function toRow(staffId, form) {
   if (!Number.isInteger(row.children_count)) return { error: 'Children count must be a whole number.' }
   if (row.working_hours_per_day === null || row.working_hours_per_day <= 0 || row.working_hours_per_day > 24) return { error: 'Working hours per day must be between 1 and 24.' }
   if (row.working_days_per_week === null || row.working_days_per_week <= 0 || row.working_days_per_week > 7) return { error: 'Working days per week must be between 1 and 7.' }
+  if (row.working_hours_per_day * row.working_days_per_week > MAX_WEEKLY_HOURS) return { error: `Hours per day x days per week cannot exceed ${MAX_WEEKLY_HOURS} hours a week.` }
   if (row.date_left && row.date_joined && row.date_left < row.date_joined) return { error: 'Date left cannot be before date joined.' }
   if (row.marital_status === 'bujang') row.spouse_has_income = true
   return { row }
@@ -99,7 +101,7 @@ function ProfileEditor({ person, saved, onClose, onSaved }) {
           <div className="grid gap-4 sm:grid-cols-2"><Field label="Employee no."><Input value={form.employee_no} onChange={update('employee_no')} placeholder="ZJB-001" /></Field><Field label="IC / passport no."><Input value={form.ic_no} onChange={update('ic_no')} placeholder="900101-01-1234" /></Field></div>
           <div className="grid gap-4 sm:grid-cols-2"><Field label="Date joined"><Input type="date" value={form.date_joined} onChange={update('date_joined')} /></Field><Field label="Date left" hint="Leave blank while still employed"><Input type="date" value={form.date_left} onChange={update('date_left')} /></Field></div>
           <div className="grid gap-4 sm:grid-cols-3"><Field label="Employment type"><Select value={form.employment_type} onChange={update('employment_type')}><option value="full_time">Full time</option><option value="part_time">Part time</option></Select></Field><Field label="Hours per day"><Input type="number" min="1" max="24" step="0.5" value={form.working_hours_per_day} onChange={update('working_hours_per_day')} /></Field><Field label="Days per week"><Input type="number" min="1" max="7" step="0.5" value={form.working_days_per_week} onChange={update('working_days_per_week')} /></Field></div>
-          <Checkbox label="Manual worker" hint="Manual workers are entitled to statutory OT regardless of salary." checked={form.is_manual_worker} onChange={update('is_manual_worker')} />
+          <div className="grid gap-3 sm:grid-cols-2"><Checkbox label="Eligible for OT" hint="Off: no OT, rest day or public holiday pay from attendance." checked={form.layak_ot} onChange={update('layak_ot')} /><Checkbox label="Manual worker" hint="Manual workers are entitled to statutory OT regardless of salary." checked={form.is_manual_worker} onChange={update('is_manual_worker')} /></div>
         </>)}
         {section('Pay', <div className="grid gap-4 sm:grid-cols-2"><Field label="Basic salary (RM / month)"><Input required type="number" min="0" step="0.01" value={form.basic_salary} onChange={update('basic_salary')} placeholder="2600.00" /></Field><Field label="Fixed allowance (RM / month)"><Input type="number" min="0" step="0.01" value={form.fixed_allowance} onChange={update('fixed_allowance')} /></Field></div>)}
         {section('Statutory', <>
@@ -132,7 +134,7 @@ export default function SalaryProfiles({ staff, profiles, onProfileSaved }) {
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-black text-white">Salary profiles</h2><p className="mt-1 text-sm text-slate-500">Basic pay, allowances and statutory details used by the monthly payroll run.</p></div><Badge tone={withProfile === totalStaff && totalStaff ? 'green' : 'amber'}>{withProfile} / {totalStaff} set up</Badge></div>
       <div className="relative mt-5"><Search className="absolute left-3.5 top-3.5 text-slate-500" size={18} /><Input value={search} onChange={(e) => setSearch(e.target.value)} className="pl-11" placeholder="Search staff" /></div>
       {notice && <div className="mt-4 rounded-2xl border border-lime/20 bg-lime/10 p-3 text-sm text-lime">{notice}</div>}
-      <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Staff</th><th className="pb-3">Basic</th><th className="pb-3">Allowance</th><th className="pb-3">EPF / SOCSO / EIS</th><th className="pb-3">Bank</th><th className="pb-3">Status</th><th className="pb-3 text-right">Action</th></tr></thead>
+      <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Staff</th><th className="pb-3">Basic</th><th className="pb-3">Allowance</th><th className="pb-3">OT</th><th className="pb-3">EPF / SOCSO / EIS</th><th className="pb-3">Bank</th><th className="pb-3">Status</th><th className="pb-3 text-right">Action</th></tr></thead>
         <tbody className="divide-y divide-white/5">{rows.map((person) => {
           const saved = profiles[person.id]
           const warnings = saved ? profileWarnings(saved) : []
@@ -140,6 +142,7 @@ export default function SalaryProfiles({ staff, profiles, onProfileSaved }) {
             <td className="py-3"><div className="font-bold text-white">{person.nickname || person.full_name}</div><div className="text-xs text-slate-500">{saved?.employee_no || person.full_name}</div></td>
             <td className="py-3 font-semibold text-white">{saved ? rm(saved.basic_salary) : '—'}</td>
             <td className="py-3 text-slate-300">{saved ? rm(saved.fixed_allowance) : '—'}</td>
+            <td className="py-3">{saved ? <Badge tone={saved.layak_ot ? 'green' : 'neutral'}>{saved.layak_ot ? 'Yes' : 'No'}</Badge> : '—'}</td>
             <td className="py-3 text-xs text-slate-400">{saved ? [saved.epf_eligible && 'EPF', saved.socso_eligible && 'SOCSO', saved.eis_eligible && 'EIS'].filter(Boolean).join(' · ') || 'None' : '—'}</td>
             <td className="py-3 text-xs text-slate-400">{saved ? `${saved.bank_name || '—'} ${mask(saved.bank_account_no)}` : '—'}</td>
             <td className="py-3">{!saved ? <Badge tone="amber">Not set up</Badge> : person.is_active === false || saved.date_left ? <Badge tone="red">Left / inactive</Badge> : warnings.length ? <Badge tone="amber">Check</Badge> : <Badge tone="green">Ready</Badge>}</td>
