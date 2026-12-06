@@ -121,6 +121,16 @@ test('e) staff not eligible for OT = OT 0, no rest day or holiday pay', () => {
   assert.equal(s.days_worked, 3)
 })
 test('early clock in counts from work start', () => assert.equal(otOf('08:30', '18:00'), 0.5))
+test('clock in before 08:00 still counts from 09:00', () => {
+  assert.equal(otOf('07:40', '18:00'), 0.5)
+  const s = summarizeAttendance(rec('2026-11-02', '07:40', '18:00'), { hoursPerDay: 7.5, month: '2026-11' })
+  assert.equal(s.total_hours, 8) // 09:00-18:00 minus 1h break, not 07:40-18:00
+})
+test('clock in and out before work start = 0 hours', () => {
+  const s = summarizeAttendance(rec('2026-11-02', '07:30', '08:45'), { hoursPerDay: 7.5, month: '2026-11' })
+  assert.equal(s.total_hours, 0)
+  assert.equal(s.jam_ot_biasa, 0)
+})
 test('clock in without clock out: listed in problems, no OT that day', () => {
   const records = [...rec('2026-11-02', '09:00', '19:00'), { type: 'in', timestamp: at('2026-11-03', '09:00') }]
   const s = summarizeAttendance(records, { hoursPerDay: 7.5, month: '2026-11' })

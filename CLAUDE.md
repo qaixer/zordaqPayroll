@@ -1,0 +1,70 @@
+# CLAUDE.md — Zordaq Payroll (repo `zordaq-payroll`)
+
+## Konteks
+- Sistem dalaman bengkel **Zordaq Motorsports JB** (Skudai, Johor). Pemilik/admin: Paan.
+- Repo ini = **module PAYROLL**: profil gaji staff, run gaji bulanan, slip gaji, KWSP/PERKESO/SIP/PCB, OT, cuti umum, laporan berkanun. Ikut Akta Kerja 1955 & SOP JTK. Guna skill `malaysia-payroll-jtk` bila ubah logik pengiraan.
+- Frontend: Vite + React + Tailwind → Vercel project `zordaq-payroll` → payroll.zordaqjb.my (dev: `npm run dev`, port 5180).
+- Database: Supabase project **Workshop** (`uazvibzsttcazxdbzlwr`) — **DIKONGSI dengan module workshop** (repo `zordaq-jb`).
+- Baca `SYSTEM_MAP.md` untuk peta penuh table, function dan edge function.
+
+## Akses
+- App ini **admin sahaja**. `src/lib/supabase.js` log keluar sesiapa yang bukan `profiles.role = 'admin'` aktif. Session berasingan dari workshop (storage key `zordaq-payroll-auth`).
+- Semua table `payroll_*` guna RLS `public.is_admin()` (tiada polisi untuk role `staff`, `anon` di-revoke).
+- Data sensitif (IC, akaun bank, gaji): jangan log ke console, jangan dedahkan kepada role `staff`. Kalau satu hari nanti staff boleh lihat slip sendiri, buat polisi RLS baru yang hadkan kepada `staff_id = auth.uid()` dan jangan dedahkan IC/bank penuh. Bincang dengan Paan dulu.
+
+## Skop repo ini
+Boleh ubah:
+- Table `payroll_company`, `payroll_employees`, `payroll_employee_audit`, `payroll_public_holidays`, `payroll_runs`, `payroll_items`
+- Function/trigger `payroll_*` (`payroll_employees_touch`, `payroll_lock_finalised_run`)
+
+BACA SAHAJA (milik workshop, jangan tulis atau ubah schema):
+- `attendance` (staff_id, type `in`/`out`, timestamp), `leave_requests` (UPL `Approved`), `leave_balances`, `profiles`
+
+Jika pengiraan gaji perlukan kolum/data baru dari attendance atau leave → **berhenti dan beritahu Paan**. Perubahan itu dibuat dalam repo workshop (`D:\My Apps\ZordaqJB`).
+
+## Peraturan bisnes (seperti yang dah dibina)
+**Waktu kerja & OT** (`src/lib/payroll/month.js`)
+- Waktu kerja syarikat dalam `payroll_company`: `work_start` 09:00, `work_end` 18:00, `break_minutes` 60 (masa rehat tidak tetap, ditolak sekali sehari).
+- 6 hari seminggu, Ahad = hari rehat (`REST_DAY = 0`). Jam normal = **7.5 jam/hari** (`payroll_employees.working_hours_per_day`, had 45 jam/minggu dikuatkuasa oleh constraint).
+- Jam kerja sehari = clock-out − **MAX(clock-in, `work_start`)** − rehat. **Clock-in awal tidak dikira langsung**: walaupun staff clock-in sebelum 09:00 (ada yang clock-in sebelum 08:00), jam kerja tetap mula 09:00. Jangan jadikan masa sebelum `work_start` sebagai jam kerja atau OT tanpa arahan Paan.
+- OT hari biasa = jam kerja melebihi 7.5 jam, dibundarkan **ke bawah** ikut blok 15 minit, kadar 1.5x HRP.
+- "Auto 30 min OT" **bukan flag berasingan**. Ia terhasil sendiri: hari penuh 09:00–18:00 tolak 1 jam rehat = 8 jam, iaitu 0.5 jam lebih dari 7.5. Kalau lewat clock-in atau balik awal, 30 min itu berkurang atau hilang. Jangan tambah logik "auto OT" yang kedua.
+- Hari rehat (Ahad): jam dihantar ke enjin (kadar separuh hari / sehari / 2x ikut JTK). Cuti umum: 2x ORP sehari bekerja, OT melebihi jam normal 3x.
+- Hari ada clock-in tanpa clock-out (atau rekod tak berpasangan) → masuk `problems`, tiada OT sehingga admin betulkan attendance di workshop dan kira semula.
+- Kelayakan OT dua lapis:
+  1. `payroll_employees.layak_ot` (diset admin, default `false`). Jika `false`, tiada OT langsung, termasuk bayaran hari rehat & cuti umum.
+  2. Enjin: layak statutori hanya jika gaji ≤ RM4,000 (`HAD_KELAYAKAN_OT_RM`) **atau** `is_manual_worker`. Jika tidak layak, OT tidak dibayar dan amaran dipaparkan.
+- Pembahagi ORP = 26.
+
+**Bulan gaji**
+- Gaji dibayar pada **28hb** bulan gaji (`payroll_runs.pay_date`, boleh ubah per run jika 28hb jatuh hari rehat/cuti umum).
+- Gaji pokok & pro-rata (staff baru masuk / berhenti) ikut bulan gaji. **OT, hari rehat, cuti umum dan UPL diambil dari bulan sebelumnya** (`previousMonth`). Potongan UPL guna kadar harian bulan UPL itu diambil.
+
+**Caruman & cukai**
+- PCB ikut *Spesifikasi Kaedah Pengiraan Berkomputer PCB 2026* LHDN (`pcb_lhdn.js`), dengan ΣY/ΣK/X terkumpul dari run **finalised** sahaja dalam tahun yang sama. Jadi run mesti difinalise ikut turutan bulan.
+- KWSP: pekerja 11%, majikan 13% (≤ RM5,000) / 12%. PERKESO & SIP guna jadual dalam `jadual_perkeso_sip.js`, siling RM6,000. Jadual ini disahkan oleh Paan pada 6 Dis 2026 (`JADUAL_PERLU_DISAHKAN = false`). Jika jadual dikemas kini, set semula ke `true` sehingga Paan sahkan.
+- Kadar/jadual caruman boleh berubah. Bila sentuh kadar, **semak dari sumber rasmi** (KWSP, PERKESO, LHDN) dan nyatakan dengan jelas mana fakta yang disahkan, mana andaian.
+
+**Makan tengah hari (info sahaja)**
+- Admin isi jumlah kos makan sebulan dalam `payroll_runs.meal_cost`. Kos dibahagi ikut hari bekerja → `payroll_items.meal_benefit` (`meal.js`).
+- Nilai ini **tidak** masuk gaji kasar/bersih, KWSP, PERKESO, SIP, PCB, kadar OT atau semakan RM4,000. Ia ditunjuk dalam slip sebagai info + "jumlah pakej" sahaja.
+
+**Cuti**
+- Tiada carry forward AL. Baki/had cuti diurus module workshop. Payroll cuma boleh bayar tunai baki AL secara manual (`baki_cuti_tahunan_tunai`, contoh bila staff berhenti).
+
+**Run dikunci**
+- Status run `draft` → `finalised`. Run yang ada slip `blocked` tidak boleh difinalise.
+- Run `finalised` dikunci oleh trigger `payroll_lock_finalised_run` (tidak boleh ubah/padam run atau item). Slip finalised sentiasa papar hasil yang disimpan, bukan kira semula. **Jangan cadang cara bypass.** Kalau ada silap selepas finalise, bincang dengan Paan (contohnya pelarasan dalam bulan seterusnya).
+
+## Kod
+- Semua kiraan wang guna `decimal.js`. Jangan guna arithmetic `Number` biasa untuk wang.
+- Enjin: `src/lib/payroll/payroll_engine.js` (nama input/output dalam Bahasa Melayu). Agregasi bulanan: `month.js` (fungsi tulen, tiada Supabase).
+- Ujian: `node src/lib/payroll/month.test.js` dan `node src/lib/payroll/meal.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
+
+## Cara kerja
+- Perubahan kod & database dibuat dari PC Paan guna Claude Code supaya live & local selari.
+- Sebelum ubah database, semak schema **live** di Supabase (`uazvibzsttcazxdbzlwr`). Jangan agak.
+- Perubahan schema → buat sebagai migration dalam `supabase/migrations/`. Semak dulu migration sedia ada sebelum tambah.
+- Semua table baru wajib prefix `payroll_`, RLS enabled dengan `public.is_admin()`, dan `revoke all ... from anon`.
+- Bila tambah/ubah table atau function → kemas kini `SYSTEM_MAP.md` (dan ingatkan Paan salin ke repo workshop).
+- Bahasa UI: label app payroll sekarang dalam Bahasa Inggeris, manakala nama dalam enjin dalam Bahasa Melayu. Jangan tukar bahasa UI tanpa arahan Paan.

@@ -40,8 +40,9 @@ export const CONFIG = {
   PERKESO_TERMASUK_OT: true,
   // Tukar kepada false selepas jadual PERKESO/SIP rasmi dimasukkan.
   JADUAL_MASIH_CONTOH: false,
-  // Jadual rasmi (jadual_perkeso_sip.js) diguna. Tukar kepada false selepas pengguna mengesahkannya.
-  JADUAL_PERLU_DISAHKAN: true,
+  // Jadual rasmi (jadual_perkeso_sip.js) diguna dan telah disahkan oleh Paan pada 6 Dis 2026.
+  // Tukar semula kepada true jika jadual dikemas kini dan belum disemak.
+  JADUAL_PERLU_DISAHKAN: false,
 }
 
 // Struktur tier: [had_atas_gaji, majikan, pekerja]
