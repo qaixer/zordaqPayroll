@@ -22,6 +22,10 @@ BACA SAHAJA (milik workshop, jangan tulis atau ubah schema):
 
 Jika pengiraan gaji perlukan kolum/data baru dari attendance atau leave → **berhenti dan beritahu Paan**. Perubahan itu dibuat dalam repo workshop (`D:\My Apps\ZordaqJB`).
 
+Kebergantungan dua hala (workshop guna table payroll):
+- Workshop (page Staff, admin) **tulis** `payroll_employees.staff_id/date_joined/date_left`, dan **baca** `payroll_employees` + `payroll_public_holidays` (`holiday_date`, `verified`) untuk kira had/prorata cuti dan hari AL/MC.
+- Rename/padam/tukar maksud kolum ini atau ubah RLS `payroll_public_holidays` → semak kod workshop (`src/App.jsx`, `src/lib/leave.js`, fungsi cuti) dan beritahu Paan dulu. Lihat `SYSTEM_MAP.md` bahagian 4 (peraturan 3a).
+
 ## Peraturan bisnes (seperti yang dah dibina)
 **Waktu kerja & OT** (`src/lib/payroll/month.js`)
 - Waktu kerja syarikat dalam `payroll_company`: `work_start` 09:00, `work_end` 18:00, `break_minutes` 60 (masa rehat tidak tetap, ditolak sekali sehari).
