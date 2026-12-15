@@ -4,6 +4,10 @@
 > Bila ada table / function / edge function baru, kemas kini fail ini dalam KEDUA-DUA repo.
 > Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
 > 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, sudah di live). `20261208100000_car_models_trim_variant.sql` buang nama model yang berulang dalam variant. `20261208120000_seed_perodua_models.sql` seed 29 model/generasi Perodua. `20261208110000_car_models_admin_delete.sql` benarkan admin padam model yang sedang digunakan (kereta jadi NULL, audit simpan id lama sebagai NULL).
+> 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis. `20261208140000_service_schedule_staff_edit.sql` (sudah di live, disemak 16 Dis: `service_schedule_audit` wujud): staff boleh edit + `service_schedule_audit`. Nota: migration 8 Dis (`car_models_trim_variant`, `seed_perodua_models`, `service_schedule`, `service_schedule_staff_edit`) sudah berkesan di live tetapi tiada dalam sejarah migration Supabase (dijalankan terus, bukan melalui `db push`).
+> 11 Dis 2026: halaman admin Diagnostic Reference + RPC `20261211150000_diag_reference_rpc.sql` (sudah di live 11 Dis, versi live `20261211143801`).
+> 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, sudah di live 11 Dis, versi live `20261211135636`).
+> 11 Dis 2026: Fasa 1 diagnostik: edge function `diag-agent` (bot Telegram "zordaq diag") + migration `20261211170000_diag_agent_phase1.sql` (3 table `diag_*` baru, guard punca, RPC service_role). Migration di live 12 Dis (versi `20261212002739`), `diag-agent` deploy 12 Dis.
 
 ## 1. Gambaran keseluruhan
 
@@ -51,14 +55,16 @@ Storage bucket: `leave-attachments` (private)
 | `vehicles` | PK `plate_no` (dinormalkan), `car_model` (teks customer, ditimpa setiap booking/job card), `car_model_id` → `car_models` (model disahkan, diset staff dari job card sahaja), `car_model_set_by`, `car_model_set_at` |
 | `car_models` | Rujukan model kereta disahkan: brand, model, variant, notes, is_active, sort_order. Unique ikut `lower(trim(...))`. Staff boleh baca & tambah; ubah/padam admin sahaja. Seed variant Proton (ProCare) |
 | `vehicle_model_audit` | Log tukar `vehicles.car_model_id` (old/new, changed_by). Ditulis oleh trigger sahaja |
-| `job_cards` | Job utama: plate_no, aduan, status (`Baru` → `Diagnos` → `Tunggu Parts` → `Sedang Repair` → `Siap` → `Collected`), customer, assigned_staff |
+| `job_cards` | Job utama: plate_no, aduan, status (`Baru` → `Diagnos` → `Tunggu Parts` → `Sedang Repair` → `Siap` → `Collected`), customer, assigned_staff, `mileage_km` (odometer masa masuk, pilihan) |
+| `service_schedule_items` | Jadual servis ikut mileage per `car_models`: mileage_km, months, item, sort_order, source. Tiada harga. Unique (car_model_id, mileage_km, lower(item)). Semua pengguna log masuk boleh baca/tambah/ubah/padam (tab Edit); import CSV di frontend admin sahaja |
+| `service_schedule_audit` | Log tambah/ubah/padam `service_schedule_items` (old/new jsonb, changed_by). Ditulis oleh trigger sahaja; admin baca |
 | `job_items` | Senarai kerja per job (is_done) |
 | `job_parts` | Parts per job (name, qty) |
 | `job_photos` | Gambar job (bucket `job-photos`) |
 | `job_status_history` | Sejarah tukar status |
 | `job_card_audit_log` | Audit semua perubahan job card |
 
-Function/trigger: `normalize_plate_no`, `normalise_vehicle_plate`, `normalise_job_card_plate`, `record_job_card_audit`, `record_job_status_change`, `prevent_staff_job_card_edit`, `vehicles_car_model_stamp` (BEFORE, set `car_model_set_by/at`), `vehicles_car_model_audit` (AFTER, tulis `vehicle_model_audit`), RPC `find_or_create_car_model(brand, model, variant)`
+Function/trigger: `normalize_plate_no`, `normalise_vehicle_plate`, `normalise_job_card_plate`, `record_job_card_audit`, `record_job_status_change`, `prevent_staff_job_card_edit`, `vehicles_car_model_stamp` (BEFORE, set `car_model_set_by/at`), `vehicles_car_model_audit` (AFTER, tulis `vehicle_model_audit`), `service_schedule_items_audit` (AFTER, tulis `service_schedule_audit`), RPC `find_or_create_car_model(brand, model, variant)`
 Storage bucket: `job-photos` (private)
 
 **Appointment & integrasi**
@@ -70,8 +76,29 @@ Storage bucket: `job-photos` (private)
 | `google_calendar_oauth_states` | State OAuth sementara |
 
 Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch_google_calendar_connection_updated_at`
-Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`
-`verify_jwt = false` untuk `google-calendar-appointments` & `telegram-appointment-webhook` (`supabase/config.toml`).
+Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1)
+`verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook` & `diag-agent` (`supabase/config.toml`).
+
+**Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`, `job_items`, `job_parts`)
+| Table | Fungsi |
+|---|---|
+| `diag_cases` | Satu kes diagnostik: `job_card_id` (wajib, FK job_cards), plate_no (salinan dari job card; carian sejarah join melalui job_card_id), car_model_id/car_desc, engine_variant, mileage_km, dtcs text[], symptoms, conditions, status `buka`/`menunggu_ujian`/`menunggu_semakan`/`selesai`/`batal`, channel `telegram`/`app`, message_count |
+| `diag_steps` | Langkah ujian yang agent cadang (test, purpose, expected, reference_id), status `dicadang`/`dibuat`/`dilangkau` |
+| `diag_test_results` | Keputusan ujian staff (value, unit, flag `normal`/`tak_normal`/`tak_pasti`) |
+| `diag_hypotheses` | Senarai punca, level `disahkan`/`mungkin`/`boleh_jadi`, evidence, step_ids |
+| `diag_confirmed_causes` | Punca sebenar satu kes (unique case_id), closed_by, verified_by (Paan), comeback |
+| `diag_reference_data` | Spec dari manual (category `pinout`/`voltan`/`rintangan`/`torque`/`dtc`/`tsb`/`prosedur`, source wajib). Aktif kepada agent hanya bila verified_by ada |
+| `diag_telegram_users` | telegram_user_id → profiles (unique) |
+| `diag_messages` | Log mesej + model, tokens_in/out, cost_usd |
+| `diag_telegram_updates` | update_id Telegram yang sudah diproses (elak proses berulang) |
+| `diag_telegram_sessions` | Kes aktif setiap akaun Telegram (`active_case_id`) + kunci `busy_until` (satu mesej diproses pada satu masa) |
+| `diag_feedback` | Butang "cadangan salah": case_id, message_id (diag_messages), reported_by, note, status `baru`/`disemak` |
+
+View: `diag_reference_verified` (security_invoker; verified_by not null & is_active). Function/trigger: `diag_cases_sync_job_card` (plate sentiasa disalin dari job card, tolak job card `Collected`), `diag_cases_status_guard` (`closed_at` automatik, `selesai` wajib punca disahkan), `diag_reference_unverify_on_edit` (edit isi baris = belum disahkan semula), `diag_test_results_check_step` (langkah mesti dari kes sama), `diag_cases_normalise_dtcs` (huruf besar, buang pendua), `diag_messages_bump_case_count` (naikkan `diag_cases.message_count` setiap mesej role `user`). RPC (migration `20261211150000_diag_reference_rpc.sql`, sudah di live 11 Dis, versi live `20261211143801`): `diag_reference_save(id, expected, new)` & `diag_reference_verify(id, expected)` = compare-and-set atomik (update hanya jika isi masih sama dengan yang admin nampak, jika tidak ralat `DIAG_REFERENCE_CHANGED`), helper `diag_reference_content_matches`; security invoker + semak `is_admin()`; verify set `verified_by = auth.uid()`. Extension: `pg_trgm` (schema `extensions`). RLS: admin penuh sahaja; edge function `diag-agent` (fasa 1) guna service role.
+
+Fasa 1 (migration `20261211170000_diag_agent_phase1.sql`): trigger `diag_confirmed_causes_guard` (kes `selesai`: punca tak boleh diubah/dinyahsah/dipadam, hanya `comeback`; ubah isi punca = pengesahan dikosongkan), `diag_feedback_check_message`. RPC **service_role sahaja** (anon/authenticated tiada akses): `diag_search_reference(car_model_id, engine_variant, query, category, limit)` (view verified sahaja; padan car_model sama ATAU keluarga model sama — buang tahun di depan — dengan saiz enjin sama, contoh X70 AWD dapat data X70 2WD; kod DTC mesti tepat), `diag_search_past_cases(car_model_id, plate, dtcs, symptoms, exclude, limit)` (kes `selesai` dengan punca disahkan; plat ikut job card, DTC bertindih, FTS + trigram), `diag_case_close` (punca + `menunggu_semakan`), `diag_case_verify` & `diag_case_reopen` (admin sahaja, atomik), `diag_month_cost_usd()` (waktu Malaysia), `diag_session_claim`, helper `diag_model_family`, `diag_engine_cc`. `closed_at` = masa manusia tutup kes (termasuk `menunggu_semakan`); masa Paan sahkan = `diag_confirmed_causes.verified_at`.
+
+Edge function `diag-agent` (`supabase/functions/diag-agent/`, `verify_jwt = false`, sahkan header `X-Telegram-Bot-Api-Secret-Token`): bot "zordaq diag". Arahan `/kes PLAT`, `/tutup`, `/batal`, `/salah`, `/senarai`, admin `/sahkan`, `/bukasemula`, `/kos`. Claude Sonnet 5.5 + tools (`get_vehicle`, `update_case_info`, `search_reference`, `search_past_cases`, `save_steps`, `record_results`, `save_hypotheses`), Haiku 5.5 untuk ringkasan tutup kes. Konteks kes turut baca (read-only) `job_cards.notes` (Mechanic notes), `job_items` dan `job_parts` (PR 18, deploy 12 Dis). Secrets: `DIAG_TELEGRAM_BOT_TOKEN`, `DIAG_TELEGRAM_WEBHOOK_SECRET`, `DIAG_ANTHROPIC_API_KEY` (pilihan: `DIAG_MONTHLY_BUDGET_USD`=12, `DIAG_MAX_USER_MESSAGES`=20, `DIAG_MODEL`, `DIAG_SUMMARY_MODEL`).
 
 ### 🟠 PAYROLL — milik repo `zordaq-payroll` (semua bermula `payroll_`)
 | Table | Fungsi |
@@ -102,7 +129,7 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 - Payroll hanya **membaca** table workshop; tidak menulis ke table workshop.
 - Workshop **tidak** ubah struktur table `payroll_*`. Pengecualian yang wujud sekarang:
   - Frontend (`src/App.jsx`, admin) upsert `payroll_employees` (`staff_id`, `date_joined`, `date_left`).
-  - Frontend & fungsi cuti baca `payroll_employees` dan `payroll_public_holidays` (`holiday_date`, `verified`).
+  - Frontend & fungsi cuti baca `payroll_employees` dan `payroll_public_holidays` (`holiday_date`, `verified`, `name` — nama cuti umum dipapar dalam kalendar cuti Staff detail).
   - Migration `20261201080000_public_holidays_staff_read.sql` (repo workshop) tambah policy SELECT authenticated pada `payroll_public_holidays`.
 - Maknanya kebergantungan **dua hala**: rename/padam kolum di atas dalam repo payroll akan rosakkan kiraan cuti workshop.
 
@@ -124,15 +151,23 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/JobCardsPage.jsx` | Job card |
 | `src/components/AppointmentsPage.jsx` | Appointment |
 | `src/lib/leave.js` | Logik baki cuti (AL/MC/UPL, cuti umum, Ahad) — ada test |
+| `src/components/StaffDetailPanel.jsx` | Panel "Staff detail" (klik nama di page Staff, admin): maklumat staf, baki AL/MC/UPL ikut tahun, senarai cuti Approved, kalendar bulanan (MC merah, AL hijau, UPL oren, Pending garis putus-putus, Ahad/cuti umum dilorek, ✓ hari clock-in) + summary bulan (hari bekerja, cuti ikut jenis, hari kerja tolak cuti, hadir, tiada clock-in tanpa cuti). Baca `attendance` (clock-in) terus ikut bulan. Baca sahaja |
+| `src/lib/leaveCalendar.js` | Grid kalendar bulan (Isnin–Ahad), peta cuti ikut tarikh, senarai/jumlah cuti Approved setahun, tempoh berkhidmat, summary bulan (`monthSummary`) — ada test |
 | `src/lib/jobCards.js` | Helper job card — ada test |
 | `src/lib/carModels.js` | Label model disahkan, kumpulan dropdown, amaran model customer berbeza — ada test |
 | `src/components/CarModelsPage.jsx` | Menu "Car Model" (admin sahaja): tambah, edit, nyahaktif, padam `car_models` |
+| `src/lib/serviceSchedule.js` | Parse CSV jadual servis, padan model, checkpoint terdekat ikut mileage (lebih 200k = kitaran diulang, ditanda anggaran) — ada test |
+| `src/components/ServiceSuggestions.jsx` | Kad "Suggested service" dalam job card (editor + detail), butang tambah ke work items |
+| `src/components/ServiceSchedulePage.jsx` | Menu "Service Schedule": admin = tab Edit + Import CSV, staff = Edit sahaja |
+| `src/components/ServiceScheduleEditor.jsx` | Tab Edit gaya ProCare: Brand → Model → Variant → Mileage, tambah/edit/susun/padam item, tambah/padam mileage |
+| `src/components/DiagReferencePage.jsx` | Menu "Diagnostic Reference" (admin sahaja): senarai + tapis (model, kategori, status), tambah, edit (RPC `diag_reference_save`), import CSV (masuk belum disahkan), Verify (RPC `diag_reference_verify`, berasingan dari edit), Deactivate/Reactivate (reactivate kosongkan pengesahan) `diag_reference_data` |
+| `src/lib/diagReference.js` | Payload, status, tapisan, parse CSV data rujukan (padan car_models, kesan pendua) — ada test |
 | `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
 | `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |
 | `supabase/migrations/` | Sejarah schema (001–015, kemudian format timestamp) |
-| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `google-calendar-appointments` |
+| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `google-calendar-appointments`, `diag-agent` (test: `deno test supabase/functions/diag-agent/`) |
 | `public/` | PWA: `manifest.webmanifest`, `sw.js`, logo |
 
 Build `pnpm build` · Test `node --test src/lib/*.test.js` · Nota sejarah keputusan: `SOFTWARE.md` · Setup & secret: `README.md`.
