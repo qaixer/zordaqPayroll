@@ -116,7 +116,7 @@ Edge function `diag-agent` (`supabase/functions/diag-agent/`, `verify_jwt = fals
 
 Function/trigger: `payroll_employees_touch`, `payroll_lock_finalised_run` (run `finalised` dikunci)
 
-Edge function payroll: `payroll-gxbank-ingest` (`supabase/functions/payroll-gxbank-ingest/`, deploy `--no-verify-jwt`; sahkan header `x-ingest-secret` = secret `GXBANK_INGEST_SECRET`; guna service role untuk insert `payroll_meal_ledger`, abaikan pendua). Dipanggil oleh Google Apps Script dalam Gmail (`docs/gxbank-apps-script.gs`, setiap 15 minit). Tiada kesan workshop.
+Edge function payroll: `payroll-gxbank-ingest` (`supabase/functions/payroll-gxbank-ingest/`, deploy `--no-verify-jwt`; sahkan header `x-ingest-secret` = secret `GXBANK_INGEST_SECRET`; guna service role untuk insert `payroll_meal_ledger`, abaikan pendua). Dipanggil oleh Google Apps Script dalam Gmail (`docs/gxbank-apps-script.gs`, sekali sehari sekitar 10 malam waktu Malaysia). Tiada kesan workshop.
 
 ## 3. Aliran data antara module
 

@@ -54,7 +54,7 @@ Kebergantungan dua hala (workshop guna table payroll):
 - Nilai ini **tidak** masuk gaji kasar/bersih, KWSP, PERKESO, SIP, PCB, kadar OT atau semakan RM4,000. Ia ditunjuk dalam slip sebagai info + "jumlah pakej" sahaja.
 
 **Duit makan GXBank** (`payroll_meal_ledger`, page Meal money)
-- Akaun GXBank khas untuk duit makan staff. Email `alerts@gxbank.my` dihantar oleh Apps Script ke edge function `payroll-gxbank-ingest`; semua duit keluar dikira kos makan (admin boleh `excluded`).
+- Akaun GXBank khas untuk duit makan staff. Email `alerts@gxbank.my` dihantar oleh Apps Script (sekali sehari, 10 malam) ke edge function `payroll-gxbank-ingest`; semua duit keluar dikira kos makan (admin boleh `excluded`).
 - Jumlah keluar bulan OT (bulan sebelum bulan gaji) dicadang sebagai `payroll_runs.meal_cost`; admin tekan butang untuk guna. Tetap info sahaja.
 
 **Cuti**
