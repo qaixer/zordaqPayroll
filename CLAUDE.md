@@ -53,6 +53,10 @@ Kebergantungan dua hala (workshop guna table payroll):
 - Admin isi jumlah kos makan sebulan dalam `payroll_runs.meal_cost`. Kos dibahagi ikut hari bekerja → `payroll_items.meal_benefit` (`meal.js`).
 - Nilai ini **tidak** masuk gaji kasar/bersih, KWSP, PERKESO, SIP, PCB, kadar OT atau semakan RM4,000. Ia ditunjuk dalam slip sebagai info + "jumlah pakej" sahaja.
 
+**Duit makan GXBank** (`payroll_meal_ledger`, page Meal money)
+- Akaun GXBank khas untuk duit makan staff. Email `alerts@gxbank.my` dihantar oleh Apps Script ke edge function `payroll-gxbank-ingest`; semua duit keluar dikira kos makan (admin boleh `excluded`).
+- Jumlah keluar bulan OT (bulan sebelum bulan gaji) dicadang sebagai `payroll_runs.meal_cost`; admin tekan butang untuk guna. Tetap info sahaja.
+
 **Cuti**
 - Tiada carry forward AL. Baki/had cuti diurus module workshop. Payroll cuma boleh bayar tunai baki AL secara manual (`baki_cuti_tahunan_tunai`, contoh bila staff berhenti).
 
@@ -63,7 +67,7 @@ Kebergantungan dua hala (workshop guna table payroll):
 ## Kod
 - Semua kiraan wang guna `decimal.js`. Jangan guna arithmetic `Number` biasa untuk wang.
 - Enjin: `src/lib/payroll/payroll_engine.js` (nama input/output dalam Bahasa Melayu). Agregasi bulanan: `month.js` (fungsi tulen, tiada Supabase).
-- Ujian: `node src/lib/payroll/month.test.js` dan `node src/lib/payroll/meal.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
+- Ujian: `node src/lib/payroll/month.test.js`, `node src/lib/payroll/meal.test.js`, `node src/lib/payroll/meal_ledger.test.js` dan `node supabase/functions/payroll-gxbank-ingest/parse.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
 
 ## Cara kerja
 - Perubahan kod & database dibuat dari PC Paan guna Claude Code supaya live & local selari.

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Calculator, Download, Lock, Pencil, Printer, RefreshCw, Trash2, X } from 'lucide-react'
 import { printPayslips } from '../lib/payroll/payslip.js'
 import { allocateMealBenefit, totalPackage } from '../lib/payroll/meal.js'
+import { ledgerMonthRange, ledgerTotals } from '../lib/payroll/meal_ledger.js'
 import { REPORTS, downloadCsv } from '../lib/payroll/reports.js'
 import { loadCompany } from './CompanySettings'
 import { supabase } from '../lib/supabase'
@@ -150,6 +151,17 @@ export default function PayrollRuns({ staff, profiles }) {
     if (!monthData.error) setContext({ holidays: monthData.holidays, upl: Object.fromEntries(staff.map((p) => [p.id, countUplDays(monthData.leaves, p.id, varMonth)])) })
   }
   useEffect(() => { loadItems(selected) }, [selectedId, runs, staff.length])
+  // GXBank meal money out for the OT month (salary paid on the 28th uses the month before), offered as meal_cost.
+  const [gxMealOut, setGxMealOut] = useState(null)
+  useEffect(() => {
+    setGxMealOut(null)
+    if (!selected) return undefined
+    let cancelled = false
+    const { from, to } = ledgerMonthRange(variablesMonthOf(selected))
+    supabase.from('payroll_meal_ledger').select('direction, amount, excluded').gte('txn_date', from).lte('txn_date', to)
+      .then(({ data, error: gxError }) => { if (!cancelled && !gxError) setGxMealOut(ledgerTotals(data).moneyOut) })
+    return () => { cancelled = true }
+  }, [selectedId])
 
   async function generate(run, keepAdjustments) {
     setBusy('Calculating…'); setError(''); setNotice('')
@@ -278,7 +290,8 @@ export default function PayrollRuns({ staff, profiles }) {
           {(dayOfWeek(selected.pay_date) === REST_DAY || payDayHoliday) && <div className="mt-2 text-xs text-ember">{payDayHoliday ? `${payDayHoliday} (public holiday)` : 'Falls on a Sunday'}: consider paying on the working day before.</div>}</div>
         <div className="rounded-2xl bg-white/[.04] p-4 text-sm"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Basic salary for</div><div className="mt-2 font-black text-white">{monthLabel(selected.period)}</div><div className="mt-1 text-xs text-slate-400">OT, Sunday, public holiday and UPL from <b className="text-slate-200">{monthLabel(`${variablesMonthOf(selected)}-01`)}</b></div></div>
         <div className="rounded-2xl bg-white/[.04] p-4 text-sm"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">Staff meal cost this month (RM)</div>{locked ? <div className="mt-2 font-black text-white">{selected.meal_cost === null || selected.meal_cost === undefined ? '—' : rm(selected.meal_cost)}</div> : <Input type="number" min="0" step="0.01" className="mt-2" placeholder="Optional" defaultValue={selected.meal_cost ?? ''} key={`meal-${selected.id}-${selected.meal_cost}`} onBlur={(e) => saveMealCost(e.target.value)} />}
-          <div className="mt-2 text-xs text-slate-400">Shared by days worked, rounded to RM. Shown on payslips as information only: not in gross, net, EPF, SOCSO, EIS or PCB.{totals.meal > 0 && <> Allocated: <b className="text-slate-200">{rm(totals.meal)}</b></>}</div></div>
+          <div className="mt-2 text-xs text-slate-400">Shared by days worked, rounded to RM. Shown on payslips as information only: not in gross, net, EPF, SOCSO, EIS or PCB.{totals.meal > 0 && <> Allocated: <b className="text-slate-200">{rm(totals.meal)}</b></>}</div>
+          {!locked && gxMealOut > 0 && Number(selected.meal_cost ?? -1) !== gxMealOut && <Button variant="secondary" className="mt-2 w-full" disabled={Boolean(busy)} onClick={() => saveMealCost(gxMealOut)}>Use GXBank total ({monthLabel(`${variablesMonthOf(selected)}-01`)}): {rm(gxMealOut)}</Button>}</div>
       </div>
       {context.holidays.some((h) => !h.verified) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />The OT/UPL month has unverified public holidays: {context.holidays.filter((h) => !h.verified).map((h) => `${h.name} (${h.holiday_date})`).join(', ')}.</div>}
       <div className="mt-5 grid gap-4 sm:grid-cols-4">{[['Gross pay', totals.gross], ['Employee deductions', totals.ded], ['Net pay', totals.net], ['Employer EPF/SOCSO/EIS', totals.employer]].map(([label, value]) => <div key={label} className="rounded-2xl bg-white/[.04] p-4"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</div><div className="mt-2 text-xl font-black text-white">{rm(value)}</div></div>)}</div>
