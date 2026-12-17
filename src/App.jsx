@@ -7,7 +7,7 @@ import PayrollRuns from './components/PayrollRuns'
 import PublicHolidays from './components/PublicHolidays'
 import CompanySettings from './components/CompanySettings'
 import MealLedger from './components/MealLedger'
-import HrContracts from './components/HrContracts'
+import HrPage from './components/HrPage'
 
 function AuthScreen({ initialError = '', onLogin }) {
   const [form, setForm] = useState({ email: '', password: '' })
@@ -98,7 +98,7 @@ function Shell({ admin, onSignOut }) {
       {active === 'overview' && <Overview staff={staff} profiles={profiles} setActive={setActive} />}
       {active === 'staff' && <SalaryProfiles staff={staff} profiles={profiles} onProfileSaved={saveProfile} />}
       {active === 'runs' && <PayrollRuns staff={staff} profiles={profiles} />}
-      {active === 'hr' && <HrContracts staff={staff} profiles={profiles} />}
+      {active === 'hr' && <HrPage staff={staff} profiles={profiles} />}
       {active === 'meal' && <MealLedger />}
       {active === 'holidays' && <PublicHolidays />}
       {active === 'company' && <CompanySettings />}
