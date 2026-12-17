@@ -1,3 +1,4 @@
+-- Applied on live 17 Dis 2026 via MCP apply_migration (Paan approved): live version 20261217174122, not this file name. Do not db push.
 -- HR phase 3 (part 2): contract letters in payroll_hr_letters, from the templates in
 -- .claude/skills/hr-malaysia-zordaq/references/templat-surat.md: offer letter (section 2, with section 6 for fixed-term),
 -- contract renewal (7), contract ending / not renewed (8), confirmation after probation (9), industrial training
