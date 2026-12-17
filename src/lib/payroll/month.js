@@ -1,5 +1,6 @@
 // Monthly aggregation: turns workshop attendance + leave + salary profile into payroll engine input.
 // Pure functions (no Supabase) so they can be tested in isolation.
+import Decimal from 'decimal.js'
 import { kategoriPcb } from './pcb_lhdn.js'
 
 export const TIME_ZONE = 'Asia/Kuala_Lumpur'
@@ -287,6 +288,90 @@ export function forfeitedHolidayDates(adjustments, detectedDates = []) {
   return [...new Set(Array.isArray(adjustments?.cuti_umum_hilang) ? adjustments.cuti_umum_hilang : [])].filter((d) => detected.has(d)).sort()
 }
 
+/**
+ * Suspension days (Employment Act 1955 s14) for one staff member in `month` (the variables month, like UPL/ABSENT),
+ * from live `payroll_hr_case_events` of type 'suspension'. Decided by Paan (17 Dis 2026): calendar days, deducted at
+ * wages ÷ days in that month × days × (100% − pay %), one line per case.
+ * A day is NOT deducted (and is listed in `problems`) when it is outside the employment dates, has Approved UPL or a
+ * valid ABSENT (already unpaid: never charged twice), has a clock-in (staff worked: check the suspension dates), or is
+ * already covered by another suspension entry (the lower pay % is used). Inquiry suspension of a case that already has a
+ * live 'wages_restored' entry is not deducted at all: no misconduct, full pay (s14(2) proviso).
+ * `absentDates`: valid ABSENT dates from `summarizeAbsences` for the same month.
+ * Returns { lines: [{ case_id, kind, pay_percent, days, from, to }], problems, signature }.
+ */
+export function summarizeSuspensions({ events = [], attendance = [], leaves = [], absentDates = [], staffId, month, profile = {} }) {
+  const { start, end } = monthRange(month)
+  const live = events.filter((e) => !e.voided_at && e.staff_id === staffId)
+  const restored = new Set(live.filter((e) => e.event_type === 'wages_restored').map((e) => e.case_id))
+  const absent = new Set(absentDates)
+  const clockIns = clockInDatesOf(attendance, staffId)
+  const employed = (date) => !(profile.date_joined && date < profile.date_joined) && !(profile.date_left && date > profile.date_left)
+  // Lowest pay first, so a date covered twice keeps the larger deduction.
+  const suspensions = live
+    .filter((e) => e.event_type === 'suspension' && e.suspension_start <= end && e.suspension_end >= start)
+    .sort((a, b) => Number(a.pay_percent) - Number(b.pay_percent) || (a.suspension_start < b.suspension_start ? -1 : 1))
+  const taken = new Set()
+  const problems = []
+  const byKey = new Map()
+  for (const e of suspensions) {
+    const pay = Number(e.pay_percent)
+    if (e.suspension_kind === 'inquiry' && restored.has(e.case_id)) continue
+    if (!(pay < 100)) continue
+    for (let date = e.suspension_start < start ? start : e.suspension_start; date <= end && date <= e.suspension_end; date = addDays(date, 1)) {
+      const leave = leaveOn(leaves, staffId, date)
+      let issue = null
+      if (!employed(date)) issue = 'suspension outside the employment dates. Not deducted.'
+      else if (leave && leave.type === 'UPL') issue = 'suspension and Approved UPL on the same date. Deducted once, as UPL.'
+      else if (absent.has(date)) issue = 'suspension and ABSENT on the same date. Deducted once, as ABSENT.'
+      else if (clockIns.has(date)) issue = 'suspended but has a clock-in. Not deducted; check the suspension dates in HR.'
+      else if (taken.has(date)) issue = 'covered by two suspension entries. Deducted once.'
+      if (issue) { problems.push(`${date}: ${issue}`); continue }
+      taken.add(date)
+      const key = `${e.case_id}|${e.suspension_kind}|${pay}`
+      if (!byKey.has(key)) byKey.set(key, { case_id: e.case_id, kind: e.suspension_kind, pay_percent: pay, days: 0, from: date, to: date })
+      const line = byKey.get(key)
+      line.days += 1
+      if (date < line.from) line.from = date
+      if (date > line.to) line.to = date
+    }
+  }
+  const lines = [...byKey.values()].sort((a, b) => (a.from < b.from ? -1 : 1))
+  return { lines, problems, signature: lines.map((l) => `${l.case_id}:${l.kind}:${l.pay_percent}:${l.days}`).join(',') }
+}
+
+/**
+ * Wages withheld during an inquiry suspension still to be paid back (s14(2) proviso), per case, for one staff member.
+ * Only cases with a live 'wages_restored' entry. Amount = what FINALISED payslips deducted for that case
+ * (`tolak_gantung_butiran`, inquiry only) minus what finalised payslips already paid back (`pulangan_gantung_butiran`).
+ * `finalisedItems`: this staff member's payroll_items from finalised runs (any year).
+ * Returns [{ case_id, amount: 'X.XX', restored_on }].
+ */
+export function pendingWageRestorations({ events = [], finalisedItems = [], staffId }) {
+  const restoredOn = new Map()
+  for (const e of events) {
+    if (e.voided_at || e.staff_id !== staffId || e.event_type !== 'wages_restored') continue
+    if (!restoredOn.has(e.case_id) || e.event_date < restoredOn.get(e.case_id)) restoredOn.set(e.case_id, e.event_date)
+  }
+  const out = []
+  for (const [caseId, date] of restoredOn) {
+    let due = new Decimal(0)
+    for (const item of finalisedItems) {
+      if (item.staff_id && item.staff_id !== staffId) continue
+      const p = item.result?.pendapatan || {}
+      for (const g of p.tolak_gantung_butiran || []) if (g.kes === caseId && g.jenis === 'inquiry') due = due.plus(g.jumlah || 0)
+      for (const r of p.pulangan_gantung_butiran || []) if (r.kes === caseId) due = due.minus(r.jumlah || 0)
+    }
+    if (due.gt(0)) out.push({ case_id: caseId, amount: due.toFixed(2), restored_on: date })
+  }
+  return out.sort((a, b) => (a.restored_on < b.restored_on ? -1 : 1))
+}
+
+/** Cases the admin ticked (`adjustments.gantung_dipulang`) that still have wages to pay back. Others are ignored. */
+export function restoredWageLines(adjustments, pending = []) {
+  const ticked = new Set(Array.isArray(adjustments?.gantung_dipulang) ? adjustments.gantung_dipulang : [])
+  return pending.filter((p) => ticked.has(p.case_id))
+}
+
 /** Days in the month before the join date or after the leave date (pro-rata for new joiners / leavers). */
 export function daysNotEmployed(profile, month) {
   const { start, end, days } = monthRange(month)
@@ -313,6 +398,8 @@ export function defaultAdjustments(summary) {
     baki_cuti_tahunan_tunai: 0,
     // s60D(2): holiday dates the admin decided to forfeit (no reasonable excuse). Default: none, paid in full.
     cuti_umum_hilang: [],
+    // s14(2): case ids whose withheld suspension wages are paid back in this run. Default: none (admin ticks).
+    gantung_dipulang: [],
     catatan: '',
   }
 }
@@ -337,8 +424,10 @@ export function pcbYearToDate(priorItems) {
  * `uplDays`, `absentDays` and the attendance-based adjustments come from `variablesMonth` (the previous month, by default).
  * `forfeitableHolidays`: dates from `detectHolidayPayForfeits`; only those ticked in `adjustments.cuti_umum_hilang` are
  * deducted (ORP each, s60D(2)).
+ * `suspensionLines`: from `summarizeSuspensions` for `variablesMonth` (deducted at that month's daily rate).
+ * `pendingRestorations`: from `pendingWageRestorations`; only cases ticked in `adjustments.gantung_dipulang` are paid.
  */
-export function buildEngineInput({ person, profile, month, uplDays, absentDays = 0, forfeitableHolidays = [], adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 }, variablesMonth = month }) {
+export function buildEngineInput({ person, profile, month, uplDays, absentDays = 0, forfeitableHolidays = [], suspensionLines = [], pendingRestorations = [], adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 }, variablesMonth = month }) {
   const { days } = monthRange(month)
   // The engine deducts UPL at gaji_pokok / jumlah_hari_bulan. Scale the days so the deduction uses the
   // daily rate of the month in which the UPL was taken: (basic / days) x upl x days / daysPrev = basic / daysPrev x upl.
@@ -358,6 +447,8 @@ export function buildEngineInput({ person, profile, month, uplDays, absentDays =
     hari_upl: uplForEngine,
     hari_absent: absentForEngine || 0,
     hari_cuti_umum_hilang: forfeitedHolidayDates(adjustments, forfeitableHolidays).length,
+    gantung_kerja: suspensionLines.map((l) => ({ kes: l.case_id, jenis: l.kind, hari: l.days, peratus_bayar: String(l.pay_percent), hari_bulan: daysOfUplMonth })),
+    pulangan_gantung: restoredWageLines(adjustments, pendingRestorations).map((r) => ({ kes: r.case_id, jumlah: r.amount })),
     baki_cuti_tahunan_tunai: Number(adjustments.baki_cuti_tahunan_tunai || 0),
     jam_ot_biasa: Number(adjustments.jam_ot_biasa || 0),
     jam_normal_hari_rehat: (adjustments.jam_normal_hari_rehat || []).map(Number),

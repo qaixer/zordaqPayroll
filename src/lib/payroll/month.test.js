@@ -1,6 +1,6 @@
 // Run: node src/lib/payroll/month.test.js
 import assert from 'node:assert/strict'
-import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, defaultPayDate, detectHolidayPayForfeits, employedInMonth, forfeitedHolidayDates, holidayWindow, monthRange, pcbYearToDate, previousMonth, summarizeAbsences, summarizeAttendance } from './month.js'
+import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, defaultPayDate, detectHolidayPayForfeits, employedInMonth, forfeitedHolidayDates, holidayWindow, monthRange, pcbYearToDate, pendingWageRestorations, previousMonth, restoredWageLines, summarizeAbsences, summarizeAttendance, summarizeSuspensions } from './month.js'
 import { janaSlipTeks, keJson, kiraPayroll } from './payroll_engine.js'
 import { payslipHtml } from './payslip.js'
 
@@ -443,6 +443,125 @@ test('no allowance: results unchanged (ORP = basic / 26)', () => {
   const r = wagesSlip(base)
   assert.equal(r.kadar.orp, '76.92')
   assert.equal(r.pendapatan.gaji_kasar, '2000.00')
+})
+
+console.log('\nSuspension (s14) and wages restored (s14(2))')
+const suspEv = (over) => ({ id: Math.random().toString(), case_id: 'k1', staff_id: 'a', event_type: 'suspension', suspension_kind: 'inquiry', suspension_start: '2026-11-03', suspension_end: '2026-11-09', pay_percent: '50.00', event_date: '2026-11-03', voided_at: null, ...over })
+const restoredEv = (over) => ({ id: Math.random().toString(), case_id: 'k1', staff_id: 'a', event_type: 'wages_restored', event_date: '2026-12-10', voided_at: null, ...over })
+const suspSlip = ({ lines = [], pending = [], ticked = [], month = '2026-12', variablesMonth = '2026-11', profile = base } = {}) => keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile, month, uplDays: 0, suspensionLines: lines, pendingRestorations: pending, adjustments: { ...noAdj, gantung_dipulang: ticked }, variablesMonth })))
+
+test('inquiry suspension 7 days at 50%: wages ÷ calendar days × 7 × 50%', () => {
+  const s = summarizeSuspensions({ events: [suspEv()], staffId: 'a', month: '2026-11' })
+  assert.deepEqual(s.lines, [{ case_id: 'k1', kind: 'inquiry', pay_percent: 50, days: 7, from: '2026-11-03', to: '2026-11-09' }])
+  assert.equal(s.problems.length, 0)
+  // Pay month Dec, suspension in Nov (30 days): 2000 / 30 x 7 x 50% = 233.33. Sunday 8 Nov counts (calendar days).
+  const r = suspSlip({ lines: s.lines })
+  assert.equal(r.pendapatan.tolak_gantung, '233.33')
+  assert.equal(r.pendapatan.gaji_kasar, '1766.67')
+  assert.deepEqual(r.pendapatan.tolak_gantung_butiran, [{ kes: 'k1', jenis: 'inquiry', hari: '7', peratus_bayar: '50', hari_bulan: '30', jumlah: '233.33' }])
+})
+
+test('suspension changes EPF/SOCSO/EIS/PCB exactly like UPL of the same unpaid days', () => {
+  const lines = summarizeSuspensions({ events: [suspEv()], staffId: 'a', month: '2026-11' }).lines
+  const g = suspSlip({ lines })
+  const u = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 3.5, adjustments: noAdj, variablesMonth: '2026-11' })))
+  assert.equal(g.pendapatan.tolak_gantung, u.pendapatan.tolak_upl)
+  assert.equal(g.pendapatan.gaji_kasar, u.pendapatan.gaji_kasar)
+  assert.deepEqual(g.potongan_pekerja, u.potongan_pekerja)
+  assert.deepEqual(g.caruman_majikan, u.caruman_majikan)
+})
+
+test('punishment suspension (s14(1)(c)) 14 days without wages, 31-day month, wages include fixed allowance', () => {
+  const ev = suspEv({ suspension_kind: 'punishment', pay_percent: '0.00', suspension_start: '2027-01-04', suspension_end: '2027-01-17' })
+  const s = summarizeSuspensions({ events: [ev], staffId: 'a', month: '2027-01' })
+  assert.equal(s.lines[0].days, 14)
+  // (2000 + 200) / 31 x 14 = 993.55
+  const r = suspSlip({ lines: s.lines, month: '2027-02', variablesMonth: '2027-01', profile: { ...base, fixed_allowance: '200' } })
+  assert.equal(r.pendapatan.tolak_gantung, '993.55')
+})
+
+test('suspension across two months: each variables month takes its own days at its own daily rate', () => {
+  const events = [suspEv({ suspension_start: '2026-11-25', suspension_end: '2026-12-08' })]
+  const nov = summarizeSuspensions({ events, staffId: 'a', month: '2026-11' })
+  const dec = summarizeSuspensions({ events, staffId: 'a', month: '2026-12' })
+  assert.equal(nov.lines[0].days, 6)
+  assert.equal(dec.lines[0].days, 8)
+  assert.equal(suspSlip({ lines: nov.lines }).pendapatan.tolak_gantung, '200.00') // 2000/30 x 6 x 50%
+  assert.equal(suspSlip({ lines: dec.lines, month: '2027-01', variablesMonth: '2026-12' }).pendapatan.tolak_gantung, '258.06') // 2000/31 x 8 x 50%
+})
+
+test('no double deduction: UPL, ABSENT, clock-in, outside employment, two entries on one date', () => {
+  const leaves = [{ staff_id: 'a', type: 'UPL', status: 'Approved', start_date: '2026-11-03', end_date: '2026-11-03' }]
+  const attendance = [{ staff_id: 'a', type: 'in', timestamp: at('2026-11-05', '09:00') }]
+  const events = [suspEv(), suspEv({ case_id: 'k2', suspension_kind: 'punishment', pay_percent: '0.00', suspension_start: '2026-11-09', suspension_end: '2026-11-10' })]
+  const s = summarizeSuspensions({ events, leaves, attendance, absentDates: ['2026-11-04'], staffId: 'a', month: '2026-11', profile: { date_left: '2026-11-09' } })
+  // k2 (0% pay) takes 9 Nov first; 10 Nov is after date_left. k1 keeps 6, 7, 8 Nov (3 Nov UPL, 4 Nov ABSENT, 5 Nov clock-in, 9 Nov taken).
+  assert.deepEqual(s.lines.map((l) => `${l.case_id}:${l.days}`), ['k1:3', 'k2:1'])
+  assert.equal(s.problems.length, 5)
+  assert.ok(s.problems.some((p) => p.startsWith('2026-11-03') && p.includes('UPL')))
+  assert.ok(s.problems.some((p) => p.startsWith('2026-11-05') && p.includes('clock-in')))
+})
+
+test('voided entries, other staff, 100% pay and restored inquiry cases are not deducted', () => {
+  const events = [suspEv({ voided_at: '2026-11-04T00:00:00Z' }), suspEv({ staff_id: 'b' }), suspEv({ case_id: 'k3', pay_percent: '100.00' }), suspEv({ case_id: 'k4' }), restoredEv({ case_id: 'k4' })]
+  assert.deepEqual(summarizeSuspensions({ events, staffId: 'a', month: '2026-11' }).lines, [])
+  // A restored case still deducts a punishment suspension (only inquiry wages are restored).
+  const punish = suspEv({ case_id: 'k4', suspension_kind: 'punishment', pay_percent: '0.00', suspension_start: '2026-11-20', suspension_end: '2026-11-21' })
+  assert.equal(summarizeSuspensions({ events: [...events, punish], staffId: 'a', month: '2026-11' }).lines[0].days, 2)
+})
+
+test('wages restored: finalised deduction minus earlier pay-back, per case, inquiry only', () => {
+  const deducted = { staff_id: 'a', result: { pendapatan: { tolak_gantung_butiran: [{ kes: 'k1', jenis: 'inquiry', jumlah: '233.33' }, { kes: 'k9', jenis: 'punishment', jumlah: '500.00' }] } } }
+  assert.deepEqual(pendingWageRestorations({ events: [], finalisedItems: [deducted], staffId: 'a' }), []) // not restored yet
+  const pending = pendingWageRestorations({ events: [restoredEv(), restoredEv({ case_id: 'k9' })], finalisedItems: [deducted], staffId: 'a' })
+  assert.deepEqual(pending, [{ case_id: 'k1', amount: '233.33', restored_on: '2026-12-10' }])
+  const paidBack = { staff_id: 'a', result: { pendapatan: { pulangan_gantung_butiran: [{ kes: 'k1', jumlah: '233.33' }] } } }
+  assert.deepEqual(pendingWageRestorations({ events: [restoredEv()], finalisedItems: [deducted, paidBack], staffId: 'a' }), [])
+  assert.deepEqual(pendingWageRestorations({ events: [restoredEv({ voided_at: '2026-12-11T00:00:00Z' })], finalisedItems: [deducted], staffId: 'a' }), [])
+})
+
+test('pay-back only when ticked; adds to gross, EPF and SOCSO/EIS base, PCB as additional remuneration', () => {
+  const pending = [{ case_id: 'k1', amount: '233.33', restored_on: '2026-12-10' }]
+  assert.deepEqual(restoredWageLines({ gantung_dipulang: ['k1', 'kX'] }, pending), pending)
+  const unticked = suspSlip({ pending, month: '2027-01', variablesMonth: '2026-12' })
+  assert.equal(unticked.pendapatan.pulangan_gantung, '0.00')
+  const r = suspSlip({ pending, ticked: ['k1'], month: '2027-01', variablesMonth: '2026-12' })
+  assert.equal(r.pendapatan.pulangan_gantung, '233.33')
+  assert.equal(r.pendapatan.gaji_kasar, '2233.33')
+  assert.equal(r.asas_caruman.kwsp, '2233.33')
+  assert.equal(r.asas_caruman.perkeso_sip, '2233.33')
+  assert.equal(r.pcb_butiran.yt, '233.33')
+  assert.deepEqual(r.pendapatan.pulangan_gantung_butiran, [{ kes: 'k1', jumlah: '233.33' }])
+})
+
+test('round trip: amount paid back equals amount deducted to the sen', () => {
+  const lines = summarizeSuspensions({ events: [suspEv({ pay_percent: '66.67', suspension_start: '2026-11-02', suspension_end: '2026-11-12' })], staffId: 'a', month: '2026-11' }).lines
+  const dec = suspSlip({ lines, profile: { ...base, basic_salary: '2345.67' } })
+  const pending = pendingWageRestorations({ events: [restoredEv()], finalisedItems: [{ staff_id: 'a', result: dec }], staffId: 'a' })
+  assert.equal(pending[0].amount, dec.pendapatan.tolak_gantung)
+  assert.equal(suspSlip({ pending, ticked: ['k1'], month: '2027-01', variablesMonth: '2026-12' }).pendapatan.pulangan_gantung, dec.pendapatan.tolak_gantung)
+})
+
+test('engine refuses suspension input outside s14 (inquiry below 50%, paid punishment)', () => {
+  const bad = (g) => kiraPayroll({ nama: 'A', gaji_pokok: 2000, jumlah_hari_bulan: 31, gantung_kerja: [g] })
+  assert.equal(bad({ kes: 'k1', jenis: 'inquiry', hari: 3, peratus_bayar: '40', hari_bulan: 30 }).sekatan_proses, true)
+  assert.equal(bad({ kes: 'k1', jenis: 'punishment', hari: 3, peratus_bayar: '50', hari_bulan: 30 }).sekatan_proses, true)
+  assert.equal(bad({ kes: 'k1', jenis: 'inquiry', hari: 2.5, peratus_bayar: '50', hari_bulan: 30 }).sekatan_proses, true)
+  assert.equal(bad({ kes: 'k1', jenis: 'inquiry', hari: 3, peratus_bayar: '50', hari_bulan: 30 }).sekatan_proses, false)
+})
+
+test('payslip text and printed payslip show suspension and pay-back lines only when present', () => {
+  const lines = summarizeSuspensions({ events: [suspEv()], staffId: 'a', month: '2026-11' }).lines
+  const inputs = buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, suspensionLines: lines, adjustments: noAdj, variablesMonth: '2026-11' })
+  const raw = kiraPayroll(inputs)
+  assert.ok(janaSlipTeks(raw).includes('Tolak gantung kerja s14 (7 hari)'))
+  const args = { person: { full_name: 'A' }, profile: base, period: '2026-12-01', payDate: '2026-12-28', company: {} }
+  assert.ok(payslipHtml({ ...args, item: { result: keJson(raw), inputs } }).includes('Less: suspension – s14 (7 day(s) at 50% pay)'))
+  const plain = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, adjustments: noAdj, variablesMonth: '2026-11' })))
+  assert.ok(!janaSlipTeks(plain).includes('gantung'))
+  assert.ok(!payslipHtml({ ...args, item: { result: plain, inputs: { adjustments: noAdj } } }).includes('suspension'))
+  const back = suspSlip({ pending: [{ case_id: 'k1', amount: '233.33' }], ticked: ['k1'], month: '2027-01', variablesMonth: '2026-12' })
+  assert.ok(payslipHtml({ ...args, item: { result: back, inputs: {} } }).includes('Wages restored – s14(2)'))
 })
 
 console.log(`\n${passed} tests passed`)

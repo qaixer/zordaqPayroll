@@ -65,6 +65,7 @@ export const JADUAL_SIP_CONTOH = [
 // 2. FUNGSI UTILITI & LOOKUP BERKANUN
 // ==============================================================================
 const SIFAR = D('0.00')
+const SERATUS = D('100')
 const max = (...nilai) => Decimal.max(...nilai)
 const min = (...nilai) => Decimal.min(...nilai)
 
@@ -156,9 +157,11 @@ export function kiraKwsp(gajiKwsp) {
  * - Tidak hadir tanpa kebenaran (ABSENT, s18A): gaji tidak diperoleh, formula sama dengan UPL,
  *   baris berasingan. Bukan potongan s24.
  * - Hilang bayaran cuti umum (s60D(2)): ORP x hari cuti umum yang ditanda admin. Baris berasingan.
+ * - Gantung kerja (s14(2) siasatan / s14(1)(c) hukuman): wages ÷ hari kalendar bulan gantung x hari
+ *   x (100% - % dibayar), satu entri per kes (keputusan Paan, 17 Dis 2026). Baris berasingan.
  * - Penukaran baki cuti tahunan kepada wang tunai (berdasarkan ORP)
  */
-export function kiraPelarasanKehadiranDanCuti({ wagesBulanan, jumlahHariBulan, orp, hariTidakBekerjaMasukKeluar = 0, hariUpl = SIFAR, hariAbsent = SIFAR, hariCutiUmumHilang = SIFAR, bakiCutiTahunanTunai = SIFAR }) {
+export function kiraPelarasanKehadiranDanCuti({ wagesBulanan, jumlahHariBulan, orp, hariTidakBekerjaMasukKeluar = 0, hariUpl = SIFAR, hariAbsent = SIFAR, hariCutiUmumHilang = SIFAR, gantung = [], bakiCutiTahunanTunai = SIFAR }) {
   const hariBulan = D(jumlahHariBulan)
   const hariMasukKeluar = D(Math.max(0, hariTidakBekerjaMasukKeluar))
   const upl = max(SIFAR, hariUpl)
@@ -171,13 +174,23 @@ export function kiraPelarasanKehadiranDanCuti({ wagesBulanan, jumlahHariBulan, o
   const tolakAbsent = bundar(wagesBulanan.div(hariBulan).mul(absent))
   // ORP yang tertera dalam slip x hari, supaya staff boleh semak sendiri.
   const tolakCutiUmumHilang = bundar(orp.mul(cutiUmumHilang))
+  // Gantung kerja: dibundar per kes supaya jumlah yang dipulangkan (s14(2)) sama tepat dengan yang dipotong.
+  const tolakGantungButiran = gantung.map((g) => ({
+    kes: g.kes,
+    jenis: g.jenis,
+    hari: g.hari,
+    peratus_bayar: g.peratusBayar,
+    hari_bulan: g.hariBulan,
+    jumlah: bundar(wagesBulanan.div(g.hariBulan).mul(g.hari).mul(SERATUS.minus(g.peratusBayar)).div(SERATUS)),
+  }))
+  const tolakGantung = bundar(tolakGantungButiran.reduce((jumlah, g) => jumlah.plus(g.jumlah), SIFAR))
   const bayaranEncashmentAl = bundar(alTunai.mul(orp))
-  const bakiSebelumHad = bundar(wagesBulanan.minus(tolakMasukKeluar).minus(tolakUpl).minus(tolakAbsent).minus(tolakCutiUmumHilang))
+  const bakiSebelumHad = bundar(wagesBulanan.minus(tolakMasukKeluar).minus(tolakUpl).minus(tolakAbsent).minus(tolakCutiUmumHilang).minus(tolakGantung))
   const wagesTerlaras = max(SIFAR, bakiSebelumHad)
   // Bahagian potongan yang tidak dapat ditolak kerana gaji bulanan sudah habis (cth. staff berhenti).
   const tidakDapatDitolak = bakiSebelumHad.lt(SIFAR) ? bakiSebelumHad.neg() : SIFAR
 
-  return { tolakMasukKeluar, tolakUpl, tolakAbsent, tolakCutiUmumHilang, wagesTerlaras, bayaranEncashmentAl, tidakDapatDitolak }
+  return { tolakMasukKeluar, tolakUpl, tolakAbsent, tolakCutiUmumHilang, tolakGantung, tolakGantungButiran, wagesTerlaras, bayaranEncashmentAl, tidakDapatDitolak }
 }
 
 /**
@@ -268,6 +281,9 @@ export function kiraPcbAnggaran(gajiKasarBulanan, kwspPekerja, statusPerkahwinan
  *   hari_kerja_cuti_umum = 0 (atau jam_normal_cuti_umum lama), jam_ot_cuti_umum = 0,
  *   elaun_tetap = 0 (masuk "wages": ORP, had RM4,000, prorata), elaun_lain_atau_bonus = 0 (di luar ORP/had),
  *   potongan_lain = 0,
+ *   gantung_kerja = [] ({ kes, jenis 'inquiry'|'punishment', hari, peratus_bayar, hari_bulan }: hari kalendar
+ *     gantung dalam satu bulan, % gaji yang tetap dibayar, bilangan hari bulan gantung itu),
+ *   pulangan_gantung = [] ({ kes, jumlah }: gaji yang ditahan semasa gantung siasatan dan dipulangkan, s14(2)),
  *   pekerja_manual = false, layak_perkeso = true, layak_sip = true, layak_kwsp = true,
  *   kategori_perkeso = 1 (bawah 60 tahun) | 2 (60 tahun ke atas),
  *   status_perkahwinan = 'bujang', anak_layak_pelepasan = 0
@@ -293,6 +309,8 @@ export function kiraPayroll(input) {
     elaun_tetap = 0,
     elaun_lain_atau_bonus = 0,
     potongan_lain = 0,
+    gantung_kerja = [],
+    pulangan_gantung = [],
     pekerja_manual = false,
     layak_perkeso = true,
     layak_sip = true,
@@ -334,6 +352,27 @@ export function kiraPayroll(input) {
 
   if (jamSehari.lte(0)) return { nama, sekatan_proses: true, amaran: ['jam_kerja_sehari mesti lebih daripada 0.'] }
 
+  // Gantung kerja (s14) dan pulangan gaji ditahan (s14(2) proviso). Input rosak = slip disekat, bukan diteka.
+  const gantung = []
+  for (const g of Array.isArray(gantung_kerja) ? gantung_kerja : []) {
+    const hari = toDec(g.hari)
+    const peratusBayar = toDec(g.peratus_bayar)
+    const hariBulanGantung = toDec(g.hari_bulan)
+    if (!g.kes || !['inquiry', 'punishment'].includes(g.jenis) || hari.lt(0) || hari.gt(31) || !hari.isInteger() || peratusBayar.lt(0) || peratusBayar.gt(100) || hariBulanGantung.lt(28) || hariBulanGantung.gt(31) || !hariBulanGantung.isInteger()) {
+      return { nama, sekatan_proses: true, amaran: [`Input gantung_kerja tidak sah: ${JSON.stringify(g)}.`] }
+    }
+    if (g.jenis === 'punishment' && !peratusBayar.isZero()) return { nama, sekatan_proses: true, amaran: ['Gantung hukuman s14(1)(c) mesti tanpa gaji (peratus_bayar 0).'] }
+    if (g.jenis === 'inquiry' && peratusBayar.lt(50)) return { nama, sekatan_proses: true, amaran: ['Gantung siasatan s14(2) mesti bayar sekurang-kurangnya separuh gaji (peratus_bayar >= 50).'] }
+    gantung.push({ kes: g.kes, jenis: g.jenis, hari, peratusBayar, hariBulan: hariBulanGantung })
+  }
+  const pulangan = []
+  for (const r of Array.isArray(pulangan_gantung) ? pulangan_gantung : []) {
+    const jumlah = toDec(r.jumlah)
+    if (!r.kes || jumlah.lte(0)) return { nama, sekatan_proses: true, amaran: [`Input pulangan_gantung tidak sah: ${JSON.stringify(r)}.`] }
+    pulangan.push({ kes: r.kes, jumlah: bundar(jumlah) })
+  }
+  const jumlahPulangan = bundar(pulangan.reduce((jumlah, r) => jumlah.plus(r.jumlah), SIFAR))
+
   // Hari cuti umum yang bekerja. Input lama `jam_normal_cuti_umum` ditukar kepada hari
   // (dibundarkan ke atas, kerana 2 hari gaji dibayar walaupun bekerja kurang sehari).
   let hariKerjaUmum = toDec(hari_kerja_cuti_umum)
@@ -368,11 +407,12 @@ export function kiraPayroll(input) {
     hariUpl: upl,
     hariAbsent: absent,
     hariCutiUmumHilang: cutiUmumHilang,
+    gantung,
     bakiCutiTahunanTunai: toDec(baki_cuti_tahunan_tunai),
   })
 
   if (pelarasan.tidakDapatDitolak.gt(SIFAR)) {
-    amaran.push(`Potongan masuk/keluar + UPL + ABSENT + cuti umum s60D(2) melebihi gaji bulanan (pokok + elaun tetap); ${formatRm(pelarasan.tidakDapatDitolak)} tidak dapat ditolak bulan ini. Semak dan uruskan secara manual.`)
+    amaran.push(`Potongan masuk/keluar + UPL + ABSENT + cuti umum s60D(2) + gantung kerja melebihi gaji bulanan (pokok + elaun tetap); ${formatRm(pelarasan.tidakDapatDitolak)} tidak dapat ditolak bulan ini. Semak dan uruskan secara manual.`)
   }
 
   // --- Kelayakan & bayaran OT ---
@@ -389,14 +429,15 @@ export function kiraPayroll(input) {
   const jumlahOt = bundar(bayaranOtBiasa.plus(bayaranRehatUmum))
 
   // --- Gaji kasar ---
-  const gajiKasar = bundar(pelarasan.wagesTerlaras.plus(elaunLain).plus(jumlahOt).plus(pelarasan.bayaranEncashmentAl))
+  // Pulangan gaji gantung (s14(2)) = tunggakan wages: masuk gaji kasar, KWSP dan PERKESO/SIP; PCB sebagai saraan tambahan.
+  const gajiKasar = bundar(pelarasan.wagesTerlaras.plus(elaunLain).plus(jumlahOt).plus(pelarasan.bayaranEncashmentAl).plus(jumlahPulangan))
 
   // --- Asas caruman ---
-  let gajiKwsp = pelarasan.wagesTerlaras.plus(elaunLain)
+  let gajiKwsp = pelarasan.wagesTerlaras.plus(elaunLain).plus(jumlahPulangan)
   if (CONFIG.KWSP_TERMASUK_OT) gajiKwsp = gajiKwsp.plus(jumlahOt)
   if (CONFIG.KWSP_TERMASUK_ENCASHMENT_AL) gajiKwsp = gajiKwsp.plus(pelarasan.bayaranEncashmentAl)
 
-  let gajiPerkeso = pelarasan.wagesTerlaras
+  let gajiPerkeso = pelarasan.wagesTerlaras.plus(jumlahPulangan)
   if (CONFIG.PERKESO_TERMASUK_OT) gajiPerkeso = gajiPerkeso.plus(jumlahOt)
   const gajiBerinsurans = min(gajiPerkeso, CONFIG.SILING_GAJI_BERINSURANS)
 
@@ -419,7 +460,7 @@ export function kiraPayroll(input) {
   let pcbButiran = null
   if (bulan) {
     // Saraan tambahan (Yt) = bonus/elaun tidak tetap + encashment cuti; selebihnya saraan biasa (Y1).
-    const saraanTambahan = bundar(elaunLain.plus(pelarasan.bayaranEncashmentAl))
+    const saraanTambahan = bundar(elaunLain.plus(pelarasan.bayaranEncashmentAl).plus(jumlahPulangan))
     const saraanBiasa = bundar(gajiKasar.minus(saraanTambahan))
     let kwspBiasa = SIFAR
     if (layak_kwsp) {
@@ -474,8 +515,13 @@ export function kiraPayroll(input) {
       tolak_absent: pelarasan.tolakAbsent,
       tolak_cuti_umum_hilang: pelarasan.tolakCutiUmumHilang,
       hari_cuti_umum_hilang: cutiUmumHilang.toString(),
+      tolak_gantung: pelarasan.tolakGantung,
+      // Satu entri per kes: dibaca semula untuk kira gaji yang perlu dipulangkan (s14(2)).
+      tolak_gantung_butiran: pelarasan.tolakGantungButiran.map((g) => ({ ...g, hari: g.hari.toString(), peratus_bayar: g.peratus_bayar.toString(), hari_bulan: g.hari_bulan.toString() })),
+      pulangan_gantung: jumlahPulangan,
+      pulangan_gantung_butiran: pulangan,
       elaun_tetap: bundar(elaunTetap),
-      // Gaji pokok + elaun tetap selepas semua potongan di atas (prorata, UPL, ABSENT, s60D(2)).
+      // Gaji pokok + elaun tetap selepas semua potongan di atas (prorata, UPL, ABSENT, s60D(2), gantung kerja).
       wages_terlaras: pelarasan.wagesTerlaras,
       elaun_lain_atau_bonus: bundar(elaunLain),
       ot_hari_biasa: bayaranOtBiasa,
@@ -520,12 +566,14 @@ export function janaSlipTeks(hasil) {
     baris('Tolak UPL', p.tolak_upl, true),
     ...(Number(p.tolak_absent || 0) ? [baris('Tolak ABSENT', p.tolak_absent, true)] : []),
     ...(Number(p.tolak_cuti_umum_hilang || 0) ? [baris(`Tolak cuti umum s60D(2) (${Number(p.hari_cuti_umum_hilang)} hari)`, p.tolak_cuti_umum_hilang, true)] : []),
+    ...(Number(p.tolak_gantung || 0) ? [baris(`Tolak gantung kerja s14 (${(p.tolak_gantung_butiran || []).reduce((n, g) => n + Number(g.hari), 0)} hari)`, p.tolak_gantung, true)] : []),
     baris('Tolak masuk/keluar', p.tolak_masuk_keluar, true),
     baris('Elaun tetap', p.elaun_tetap),
     baris('Elaun lain / bonus', p.elaun_lain_atau_bonus),
     baris('OT hari biasa', p.ot_hari_biasa),
     baris('OT hari rehat/cuti umum', p.ot_hari_rehat_dan_cuti_umum),
     baris('Encashment cuti tahunan', p.encashment_cuti_tahunan),
+    ...(Number(p.pulangan_gantung || 0) ? [baris('Pulangan gaji gantung s14(2)', p.pulangan_gantung)] : []),
     baris('GAJI KASAR', p.gaji_kasar),
     '',
     'POTONGAN',

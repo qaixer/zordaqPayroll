@@ -21,7 +21,7 @@ const STEP_HINT = {
   di_hearing: 'Panel must be independent: not the complainant or the investigator.',
   contact_attempt: 'Record each call, WhatsApp, letter (registered post AR to last address) and emergency contact.',
   pip_start: 'Set clear targets and support. Typical period 30–90 days.',
-  wages_restored: 'Inquiry found no misconduct: pay back the wages withheld during suspension and note how (e.g. next payroll run).',
+  wages_restored: 'Inquiry found no misconduct. Once saved, inquiry suspension days not yet paid are no longer deducted, and the next draft payroll run offers to pay back what finalised payslips already deducted (tick it in Review).',
 }
 
 const blankStep = (type = 'note') => ({ event_type: type, event_date: today(), details: '', due_date: '', warning_level: '', suspension_kind: 'inquiry', suspension_start: '', suspension_end: '', pay_percent: '50', di_panel: '', di_result: '' })
