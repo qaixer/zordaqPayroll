@@ -30,7 +30,9 @@ export function profileWarnings(profile) {
   const warnings = []
   const basic = Number(profile.basic_salary || 0)
   if (profile.employment_type === 'full_time' && basic > 0 && basic < MINIMUM_WAGE) warnings.push(`Basic salary is below the RM${MINIMUM_WAGE.toLocaleString()} minimum wage for full-time staff.`)
-  if (profile.layak_ot && basic > OT_ELIGIBILITY_LIMIT && !profile.is_manual_worker) warnings.push(`Salary above RM${OT_ELIGIBILITY_LIMIT.toLocaleString()} and not a manual worker: not entitled to statutory OT.`)
+  // Same test as the engine: wages = basic + fixed allowance (First Schedule para 1A / 3).
+  const wages = basic + Number(profile.fixed_allowance || 0)
+  if (profile.layak_ot && wages > OT_ELIGIBILITY_LIMIT && !profile.is_manual_worker) warnings.push(`Wages (basic + fixed allowance) above RM${OT_ELIGIBILITY_LIMIT.toLocaleString()} and not a manual worker: not entitled to statutory OT.`)
   if (profile.date_left && profile.date_joined && profile.date_left < profile.date_joined) warnings.push('Date left is before date joined.')
   return warnings
 }
