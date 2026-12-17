@@ -12,6 +12,11 @@ export const LETTER_TYPE_LABEL = {
   di_notice: 'Domestic inquiry notice',
   decision: 'Decision letter (after inquiry)',
   termination: 'Termination letter',
+  offer: 'Offer letter',
+  renewal: 'Contract renewal letter',
+  contract_end: 'Contract ending letter (not renewed)',
+  confirmation: 'Confirmation letter (probation)',
+  intern_agreement: 'Industrial training agreement',
 }
 export const LANGUAGE_LABEL = { ms: 'Bahasa Melayu', en: 'English' }
 export const TERMINATION_OUTCOMES = ['dismissal', 'terminated_with_notice', 'terminated_s15_2']
@@ -120,9 +125,9 @@ export function defaultFields(choice, caseRow, lang) {
   return out
 }
 
-const line = '______________________________'
+export const line = '______________________________'
 
-function header({ lang, letterDate, person, profile, fields }) {
+export function header({ lang, letterDate, person, profile, fields, jobTitle = true, extra = [], greeting }) {
   const ids = [profile?.employee_no ? `${lang === 'ms' ? 'No. Pekerja' : 'Employee No.'}: ${profile.employee_no}` : '', profile?.ic_no ? `${lang === 'ms' ? 'No. KP' : 'NRIC No.'}: ${profile.ic_no}` : ''].filter(Boolean).join(' / ')
   return [
     `${lang === 'ms' ? 'Rujukan' : 'Ref'}: ${REF_TOKEN}`,
@@ -132,15 +137,16 @@ function header({ lang, letterDate, person, profile, fields }) {
     '',
     person?.full_name || person?.nickname || '',
     ids,
-    String(fields.job_title || '').trim() || `${lang === 'ms' ? 'Jawatan' : 'Designation'}: ${line}`,
+    ...(jobTitle ? [String(fields.job_title || '').trim() || `${lang === 'ms' ? 'Jawatan' : 'Designation'}: ${line}`] : []),
+    ...extra.filter(Boolean),
     ...(String(fields.staff_address || '').trim() ? [String(fields.staff_address).trim()] : []),
     '',
-    lang === 'ms' ? 'Tuan/Puan,' : `Dear ${person?.full_name || person?.nickname || 'Sir/Madam'},`,
+    greeting || (lang === 'ms' ? 'Tuan/Puan,' : `Dear ${person?.full_name || person?.nickname || 'Sir/Madam'},`),
     '',
   ].filter((l, i, arr) => !(l === '' && arr[i - 1] === '' && i > 0))
 }
 
-function signature({ lang, company, signatory }) {
+export function signature({ lang, company, signatory }) {
   return [
     '',
     lang === 'ms' ? 'Yang benar,' : 'Yours faithfully,',
@@ -153,7 +159,7 @@ function signature({ lang, company, signatory }) {
   ]
 }
 
-const ACK = {
+export const ACK = {
   ms: ['----------------------------------------------------------------------', 'AKUAN TERIMA', '', 'Diterima oleh: _______________________   Nama: _______________________', 'Tarikh: _______________________          Masa: _______________________'],
   en: ['----------------------------------------------------------------------', 'ACKNOWLEDGEMENT OF RECEIPT', '', 'Received by: _______________________   Name: _______________________', 'Date: _______________________          Time: _______________________'],
 }

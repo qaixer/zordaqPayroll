@@ -71,6 +71,7 @@ Kebergantungan dua hala (workshop guna table payroll):
 - Jana dari rekod kes + templat `templat-surat.md` (BM/EN): show cause, amaran, notis DI, keputusan selepas DI, penamatan. Dicetak, ditandatangan tangan, salinan bertandatangan diupload sebagai dokumen kes.
 - Jangan reka: syarikat dari `payroll_company` (alamat wajib), staff dari `profiles`/`payroll_employees`, fakta dari kes. Penandatangan/jawatan/alamat staff kosong = garisan untuk isi tangan.
 - Surat penamatan hanya untuk kes ditutup sebagai `dismissal`/`terminated_with_notice`/`terminated_s15_2` (DB guard pun tolak). Surat disimpan append-only; cetak semula guna teks yang disimpan, bukan jana semula.
+- **Surat kontrak** (`src/lib/hr/contractLetters.js`, tab HR → Contracts → staff → Contract letters): offer letter (tetap/tempoh tetap), sambung kontrak, makluman kontrak tamat, pengesahan jawatan, perjanjian latihan industri. Sumber = rekod `payroll_hr_contracts` (`contract_id`, `case_id` kosong); tarikh, gaji, notis (hari), sebab tempoh tetap & sebab tak sambung dari kontrak, waktu kerja dari `payroll_company`. Terma yang tiada dalam rekod (jawatan, notis semasa percubaan, elaun, butiran institusi) ditaip admin, **tiada default rekaan**. Guard: offer hanya kontrak pertama rantaian / selepas intern / tukar ke tetap; sambung hanya tempoh tetap → tempoh tetap; tamat hanya keputusan `not_renew`; pengesahan hanya bila `probation_confirmed_on` direkod. Kontrak yang ada surat tak boleh dipadam (FK restrict).
 
 **Caruman & cukai**
 - PCB ikut *Spesifikasi Kaedah Pengiraan Berkomputer PCB 2026* LHDN (`pcb_lhdn.js`), dengan ΣY/ΣK/X terkumpul dari run **finalised** sahaja dalam tahun yang sama. Jadi run mesti difinalise ikut turutan bulan.
@@ -95,7 +96,7 @@ Kebergantungan dua hala (workshop guna table payroll):
 ## Kod
 - Semua kiraan wang guna `decimal.js`. Jangan guna arithmetic `Number` biasa untuk wang.
 - Enjin: `src/lib/payroll/payroll_engine.js` (nama input/output dalam Bahasa Melayu). Agregasi bulanan: `month.js` (fungsi tulen, tiada Supabase).
-- Ujian: `node src/lib/payroll/month.test.js`, `node src/lib/payroll/meal.test.js`, `node src/lib/payroll/meal_ledger.test.js`, `node src/lib/hr/contracts.test.js`, `node src/lib/hr/discipline.test.js`, `node src/lib/hr/letters.test.js` dan `node supabase/functions/payroll-gxbank-ingest/parse.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
+- Ujian: `node src/lib/payroll/month.test.js`, `node src/lib/payroll/meal.test.js`, `node src/lib/payroll/meal_ledger.test.js`, `node src/lib/hr/contracts.test.js`, `node src/lib/hr/discipline.test.js`, `node src/lib/hr/letters.test.js`, `node src/lib/hr/contractLetters.test.js` dan `node supabase/functions/payroll-gxbank-ingest/parse.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
 
 ## Cara kerja
 - Perubahan kod & database dibuat dari PC Paan guna Claude Code supaya live & local selari.

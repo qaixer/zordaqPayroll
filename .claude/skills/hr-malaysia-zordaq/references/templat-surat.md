@@ -602,6 +602,6 @@ Alasan keputusan: [alasan dari rekod kes]
 
 ## 13. Nota penjanaan surat dalam app (HR Fasa 3)
 
-- Surat dijana dalam tab HR → Discipline → kes → **Letters**. Templat 3 (show cause), 4 (amaran), 5 (penamatan), 11 dan 12 di atas. Templat 2, 6–10 belum dijana oleh app.
+- Surat dijana dalam tab HR → Discipline → kes → **Letters**. Templat 3 (show cause), 4 (amaran), 5 (penamatan), 11 dan 12 di atas. Templat 2 (offer, dengan klausa 6 untuk tempoh tetap), 7, 8, 9 dan 10 dijana dalam HR → Contracts → staff → **Contract letters** dari rekod kontrak. Versi English untuk templat 7–10 diterjemah dalam app (`src/lib/hr/contractLetters.js`) `[PERLU SEMAK]`: belum disemak peguam. "[X] bulan" / "[3 / 6] bulan" diganti tarikh sebenar dari kontrak (tarikh mula, tamat, tamat percubaan).
 - Penamatan s15(2) guna ayat: "tuan/puan disifatkan telah memecahkan kontrak perkhidmatan di bawah Seksyen 15(2) Akta Kerja 1955". Maksud s15(2) (tidak hadir > 2 hari bekerja berturut-turut tanpa cuti dan tanpa alasan munasabah yang dimaklumkan) `[PERLU SEMAK]`: ayat surat belum dibandingkan perkataan demi perkataan dengan teks Akta 265 terkini.
 - No. rujukan `HR/<tahun>/<nnn>` diberi oleh database bila surat disimpan. Surat disimpan append-only; silap = void dengan sebab, jana semula.
