@@ -1,3 +1,4 @@
+-- Applied on live 17 Dis 2026 via MCP apply_migration (Paan approved): live version 20261217170705, not this file name. Do not db push.
 -- HR phase 3: HR letters generated from the templates in
 -- .claude/skills/hr-malaysia-zordaq/references/templat-surat.md (show cause, warning, domestic inquiry notice,
 -- decision after inquiry, termination), BM or EN, printed and signed by hand. The signed copy is uploaded as a case
