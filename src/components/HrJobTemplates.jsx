@@ -67,7 +67,7 @@ export default function HrJobTemplates() {
         <div className="flex items-center gap-2"><ClipboardList size={18} className="text-electric" /><h2 className="text-xl font-black text-white">Job templates</h2></div>
         <Button variant="secondary" onClick={() => open(null)}><Plus size={16} /> New template</Button>
       </div>
-      <p className="mt-2 text-sm text-slate-400">Pick one in the offer letter form to fill the job title and the scope of duties (Appendix A). One duty per line. A line for "other reasonable duties as directed" is added to every letter, so it does not need to be here. Changing a template never changes a letter already saved.</p>
+      <p className="mt-2 text-sm text-slate-400">Pick one in the offer letter form to fill the job title and the scope of duties (Appendix A). One duty per line; a line ending with ":" is a group heading (not numbered), e.g. "Kawalan inventori:". A line for "other reasonable duties as directed" is added to every letter, so it does not need to be here. Changing a template never changes a letter already saved.</p>
 
       {error && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
 

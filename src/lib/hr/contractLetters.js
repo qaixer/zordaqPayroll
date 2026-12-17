@@ -46,7 +46,7 @@ export function contractLetterFields(choice, contract) {
   const by = {
     offer: [
       job(true), address, allowance,
-      { key: 'duties', label: 'Duties (Appendix A)', hint: 'Optional. One duty per line, e.g. "Servis berkala dan diagnostik kenderaan". Printed as Appendix A after the acceptance; a line for other reasonable duties is added for you. Must be in the language of the letter.', multiline: true, maxLength: 3000 },
+      { key: 'duties', label: 'Duties (Appendix A)', hint: 'Optional. One duty per line, e.g. "Servis berkala dan diagnostik kenderaan". A line ending with ":" is a group heading (not numbered), e.g. "Kawalan inventori:". Printed as Appendix A after the acceptance; a line for other reasonable duties is added for you. Must be in the language of the letter.', multiline: true, maxLength: 3000 },
       ...(contract.contract_type === 'permanent' && contract.probation_end ? [{ key: 'notice_probation', label: 'Notice during probation (either party)', required: true, hint: 'E.g. "2 minggu" / "2 weeks". Must be in the language of the letter.' }] : []),
       { key: 'notice', label: contract.contract_type === 'permanent' ? (contract.probation_end ? 'Notice after confirmation (either party)' : 'Notice of termination (either party)') : 'Notice of early termination (either party)', required: true, hint: 'Default from the contract (notice days). Must be in the language of the letter.', noticeDefault: true },
       { key: 'accept_by', label: 'Return the signed copy by', required: true, type: 'date' },
@@ -115,6 +115,11 @@ function hours(company, lang) {
 export function dutyLines(text) {
   return String(text || '').split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*•·]|\d+[.)])\s*/, '').trim()).filter(Boolean)
 }
+/** A duty line ending with ":" is a group heading (unnumbered, blank line before); the others are numbered 1, 2, 3... */
+function dutyItems(lines) {
+  let n = 0
+  return lines.flatMap((l, i) => (/:$/.test(l) ? [...(i ? [''] : []), l] : [`${++n}. ${l}`]))
+}
 function dutiesAppendix(lang, job, duties) {
   const lines = dutyLines(duties)
   if (!lines.length) return []
@@ -126,7 +131,7 @@ function dutiesAppendix(lang, job, duties) {
     '',
     lang === 'ms' ? 'Tugas utama jawatan ini termasuk:' : 'The main duties of this position include:',
     '',
-    ...[...lines, other].map((l, i) => `${i + 1}. ${l}`),
+    ...dutyItems([...lines, other]),
     '',
     lang === 'ms' ? 'Tandatangan Pekerja: _______________________   Tarikh: _______________________' : 'Employee Signature: _______________________   Date: _______________________',
   ]
