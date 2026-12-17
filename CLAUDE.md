@@ -83,7 +83,7 @@ Kebergantungan dua hala (workshop guna table payroll):
 ## Kod
 - Semua kiraan wang guna `decimal.js`. Jangan guna arithmetic `Number` biasa untuk wang.
 - Enjin: `src/lib/payroll/payroll_engine.js` (nama input/output dalam Bahasa Melayu). Agregasi bulanan: `month.js` (fungsi tulen, tiada Supabase).
-- Ujian: `node src/lib/payroll/month.test.js`, `node src/lib/payroll/meal.test.js`, `node src/lib/payroll/meal_ledger.test.js`, `node src/lib/hr/contracts.test.js` dan `node supabase/functions/payroll-gxbank-ingest/parse.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
+- Ujian: `node src/lib/payroll/month.test.js`, `node src/lib/payroll/meal.test.js`, `node src/lib/payroll/meal_ledger.test.js`, `node src/lib/hr/contracts.test.js`, `node src/lib/hr/discipline.test.js` dan `node supabase/functions/payroll-gxbank-ingest/parse.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
 
 ## Cara kerja
 - Perubahan kod & database dibuat dari PC Paan guna Claude Code supaya live & local selari.

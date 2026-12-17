@@ -8,7 +8,7 @@ description: Peraturan HR Malaysia (Akta Kerja 1955 pindaan 2022) dan sempadan s
 Skill ini untuk sub-modul **HR di bawah modul payroll** (repo `zordaq-payroll`).
 Bengkel di Skudai, Johor, jadi **Akta Kerja 1955 (Semenanjung)** terpakai. Bukan Ordinan Buruh Sabah/Sarawak.
 
-> **Nota (17 Dis 2026):** `references/aliran-hr.md` dan `references/templat-surat.md` belum ada dalam repo (dibina dari fail sampel Paan, salinan ada di PC Paan). Sehingga ditambah, jangan reka aliran tatatertib atau isi surat; tanya Paan.
+> **Nota (17 Dis 2026):** `references/aliran-hr.md` dan `references/templat-surat.md` sudah ada dalam repo. HR Fasa 2 (tatatertib, dokumen, audit) dibina ikut `aliran-hr.md` bahagian 2. Jana surat dari templat = Fasa 3 (belum dibina).
 
 ## Cara guna (ikut turutan)
 

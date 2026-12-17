@@ -7,6 +7,7 @@ import { REPORTS, downloadCsv } from '../lib/payroll/reports.js'
 import { loadCompany } from './CompanySettings'
 import { supabase } from '../lib/supabase'
 import { janaSlipTeks, keJson, kiraPayroll } from '../lib/payroll/payroll_engine.js'
+import { suspensionsInMonth } from '../lib/hr/discipline.js'
 import { buildEngineInput, countUplDays, defaultAdjustments, defaultPayDate, dayOfWeek, detectHolidayPayForfeits, employedInMonth, forfeitedHolidayDates, holidayWindow, monthRange, pcbYearToDate, previousMonth, REST_DAY, summarizeAbsences, summarizeAttendance } from '../lib/payroll/month.js'
 import { Badge, Button, Card, Empty, Field, Input } from './ui'
 
@@ -231,6 +232,20 @@ export default function PayrollRuns({ staff, profiles }) {
     })
   }
   useEffect(() => { loadItems(selected) }, [selectedId, runs, staff.length, Object.keys(profiles).length])
+  // HR phase 2: suspensions (s14) in the OT/UPL month. The engine does not deduct them yet (HR phase 3),
+  // so the run only warns. Read-only; a load failure just hides the warning.
+  const [suspensions, setSuspensions] = useState([])
+  useEffect(() => {
+    setSuspensions([])
+    if (!selected) return undefined
+    let cancelled = false
+    const varMonth = variablesMonthOf(selected)
+    const { start, end } = monthRange(varMonth)
+    supabase.from('payroll_hr_case_events').select('case_id, staff_id, event_type, suspension_kind, suspension_start, suspension_end, pay_percent, voided_at')
+      .eq('event_type', 'suspension').is('voided_at', null).lte('suspension_start', end).gte('suspension_end', start)
+      .then(({ data, error: suspError }) => { if (!cancelled && !suspError) setSuspensions(suspensionsInMonth(data || [], varMonth)) })
+    return () => { cancelled = true }
+  }, [selectedId])
   // GXBank meal money out for the OT month (salary paid on the 28th uses the month before), offered as meal_cost.
   const [gxMealOut, setGxMealOut] = useState(null)
   useEffect(() => {
@@ -400,6 +415,7 @@ export default function PayrollRuns({ staff, profiles }) {
           {!locked && gxMealOut > 0 && Number(selected.meal_cost ?? -1) !== gxMealOut && <Button variant="secondary" className="mt-2 w-full" disabled={Boolean(busy)} onClick={() => saveMealCost(gxMealOut)}>Use GXBank total ({monthLabel(`${variablesMonthOf(selected)}-01`)}): {rm(gxMealOut)}</Button>}</div>
       </div>
       {context.holidays.some((h) => !h.verified) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />The OT/UPL month has unverified public holidays: {context.holidays.filter((h) => !h.verified).map((h) => `${h.name} (${h.holiday_date})`).join(', ')}.</div>}
+      {suspensions.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div><b>Suspension recorded in HR for {monthLabel(`${variablesMonthOf(selected)}-01`)}:</b><ul className="mt-1 list-disc pl-4">{suspensions.map((s) => <li key={`${s.caseId}-${s.from}`}>{nameOf(s.staffId)}: {s.kind === 'inquiry' ? 'inquiry suspension (s14(2))' : 'suspension without wages (s14(1)(c))'} {s.from} to {s.to}, {s.days} day(s) at {s.payPercent}% pay</li>)}</ul>The payroll engine does not deduct suspension yet. Decide the pay for these days before finalising{locked ? ' (this run is locked: adjust in next month\'s run)' : ''}.</div></div>}
       {forfeitChanges.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div><b>Possible s60D(2) holiday pay forfeits changed {locked ? 'after this run was finalised' : 'since this run was calculated'}:</b><ul className="mt-1 list-disc pl-4">{forfeitChanges.map((c) => <li key={c}>{c}</li>)}</ul>{locked ? 'This run is locked. Make any adjustment in next month\'s run.' : 'Click Recalculate, then review the ticks.'}</div></div>}
       {absenceChanges.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div><b>ABSENT records changed {locked ? 'after this run was finalised' : 'since this run was calculated'}:</b><ul className="mt-1 list-disc pl-4">{absenceChanges.map((c) => <li key={c}>{c}</li>)}</ul>{locked ? 'This run is locked. Make the adjustment in next month\'s run.' : 'Click Recalculate to apply them.'}</div></div>}
       <div className="mt-5 grid gap-4 sm:grid-cols-4">{[['Gross pay', totals.gross], ['Employee deductions', totals.ded], ['Net pay', totals.net], ['Employer EPF/SOCSO/EIS', totals.employer]].map(([label, value]) => <div key={label} className="rounded-2xl bg-white/[.04] p-4"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</div><div className="mt-2 text-xl font-black text-white">{rm(value)}</div></div>)}</div>
