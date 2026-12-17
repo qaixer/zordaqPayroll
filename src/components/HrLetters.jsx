@@ -92,7 +92,7 @@ function LetterManager({ source, deps }) {
           <Field label="Letter date"><Input type="date" value={form.letterDate} onChange={(e) => setForm((p) => ({ ...p, letterDate: e.target.value }))} /></Field>
           <div />
           {fields.map((f) => <div key={f.key} className={f.multiline ? 'sm:col-span-3' : ''}><Field label={`${f.label}${f.required ? '' : ' (optional)'}`} hint={f.hint}>{f.multiline
-            ? <textarea rows={3} value={form.fields[f.key] || ''} onChange={setField(f.key)} maxLength={500} className="w-full rounded-2xl border border-white/10 bg-ink/60 px-3.5 py-2.5 text-sm text-white outline-none focus:border-electric/70" />
+            ? <textarea rows={f.maxLength > 500 ? 8 : 3} value={form.fields[f.key] || ''} onChange={setField(f.key)} maxLength={f.maxLength || 500} className="w-full rounded-2xl border border-white/10 bg-ink/60 px-3.5 py-2.5 text-sm text-white outline-none focus:border-electric/70" />
             : <Input type={f.type || 'text'} inputMode={f.money ? 'decimal' : undefined} value={form.fields[f.key] || ''} onChange={setField(f.key)} maxLength={500} />}</Field></div>)}
           <Field label="Signed by (name)" hint="Default from Company. Blank = line to sign and write by hand."><Input value={form.signatory.name} maxLength={120} onChange={(e) => setForm((p) => ({ ...p, signatory: { ...p.signatory, name: e.target.value } }))} /></Field>
           <Field label="Signed by (designation)"><Input value={form.signatory.title} maxLength={120} onChange={(e) => setForm((p) => ({ ...p, signatory: { ...p.signatory, title: e.target.value } }))} /></Field>

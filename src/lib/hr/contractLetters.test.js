@@ -1,7 +1,7 @@
 // Run: node src/lib/hr/contractLetters.test.js
 import assert from 'node:assert/strict'
 import { REF_TOKEN } from './letters.js'
-import { clock, contractLetterChoices, contractLetterFields, defaultContractFields, renderContractLetter, rm, toContractLetterRow } from './contractLetters.js'
+import { clock, contractLetterChoices, dutyLines, contractLetterFields, defaultContractFields, renderContractLetter, rm, toContractLetterRow } from './contractLetters.js'
 
 let passed = 0
 function test(name, fn) {
@@ -63,6 +63,28 @@ test('offer letter, permanent with probation: record values, company hours, allo
   assert.ok(r.body.includes('sebelum atau pada 31 Disember 2026'))
   assert.ok(r.body.includes('AKUAN PENERIMAAN TAWARAN'))
   assert.ok(r.body.includes('Saya, Ali bin Abu (No. KP/Pasport: 900101-01-1234), dengan ini menerima tawaran'))
+})
+
+test('offer letter duties: optional Appendix A after the acceptance, clause numbering follows', () => {
+  const c = con()
+  const choice = contractLetterChoices(c)[0]
+  const base = { job_title: 'Mekanik', notice_probation: '2 minggu', accept_by: '2026-12-31' }
+  assert.deepEqual(dutyLines('- Servis berkala\n\n2. Diagnostik ECU\n  • Cuci bengkel  '), ['Servis berkala', 'Diagnostik ECU', 'Cuci bengkel'])
+  const without = render(choice, c, { fields: base })
+  assert.ok(!without.body.includes('LAMPIRAN A'))
+  assert.ok(!without.body.includes('Skop Tugas'))
+  const r = render(choice, c, { fields: { ...base, duties: 'Servis berkala dan penyelenggaraan kenderaan\nDiagnostik elektrik dan ECU' } })
+  assert.deepEqual(r.problems, [])
+  assert.ok(r.body.includes('2. Skop Tugas: Tugas tuan/puan adalah seperti di Lampiran A'))
+  assert.ok(r.body.includes('3. Tempoh Percubaan'))
+  assert.ok(r.body.includes('9. Keseluruhan Perjanjian'))
+  const ack = r.body.indexOf('AKUAN PENERIMAAN TAWARAN')
+  const app = r.body.indexOf('LAMPIRAN A: SKOP TUGAS (MEKANIK)')
+  assert.ok(ack > 0 && app > ack)
+  assert.ok(r.body.includes('1. Servis berkala dan penyelenggaraan kenderaan\n2. Diagnostik elektrik dan ECU\n3. Tugas lain yang munasabah berkaitan jawatan'))
+  const en = render(choice, c, { lang: 'en', fields: { ...base, notice_probation: '2 weeks', duties: 'Periodic servicing' } })
+  assert.ok(en.body.includes('2. Scope of Duties: Your duties are as set out in Appendix A'))
+  assert.ok(en.body.includes('APPENDIX A: SCOPE OF DUTIES (MEKANIK)\n\nThe main duties of this position include:\n\n1. Periodic servicing\n2. Other reasonable duties'))
 })
 
 test('offer letter, fixed-term (EN): contract clause with the recorded reason, no probation', () => {
