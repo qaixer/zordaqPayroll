@@ -42,7 +42,18 @@ function computeItem({ runId, person, profile, month, uplDays, absentDays = 0, s
   }
 }
 
-function ItemEditor({ item, person, profile, run, uplDays, company, onClose, onSaved }) {
+/**
+ * ABSENT for a draft item, taken from the same live data as UPL so a date is never charged twice
+ * (e.g. ABSENT resolved to UPL after the run was calculated). Returns the summary to store and the day count.
+ */
+function liveAbsenceSummary(summary = {}, current) {
+  if (!current) return { summary, absentDays: summary.absence?.days || 0 }
+  const oldAbsenceProblems = new Set(summary.absence?.problems || [])
+  const problems = [...(summary.problems || []).filter((p) => !oldAbsenceProblems.has(p)), ...current.problems]
+  return { summary: { ...summary, problems, absence: current }, absentDays: current.days }
+}
+
+function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, company, onClose, onSaved }) {
   const locked = run.status === 'finalised'
   const [adj, setAdj] = useState(() => ({ ...item.inputs.adjustments, jam_normal_hari_rehat: (item.inputs.adjustments.jam_normal_hari_rehat || []).join(', ') }))
   const [error, setError] = useState('')
@@ -51,14 +62,15 @@ function ItemEditor({ item, person, profile, run, uplDays, company, onClose, onS
   const parsed = useMemo(() => ({ ...adj, jam_normal_hari_rehat: String(adj.jam_normal_hari_rehat || '').split(',').map((v) => v.trim()).filter(Boolean).map(Number) }), [adj])
   const invalid = ['jam_ot_biasa', 'hari_kerja_cuti_umum', 'jam_ot_cuti_umum', 'elaun_lain_atau_bonus', 'potongan_lain', 'baki_cuti_tahunan_tunai'].some((key) => !Number.isFinite(Number(adj[key])) || Number(adj[key]) < 0) || parsed.jam_normal_hari_rehat.some((v) => !Number.isFinite(v) || v < 0)
   // A finalised payslip always shows the stored result, never a recalculation from today's profile.
+  const live = useMemo(() => (locked ? { summary: item.attendance_summary || {} } : liveAbsenceSummary(item.attendance_summary, currentAbsence)), [locked, item, currentAbsence])
   const preview = useMemo(() => {
     if (locked) return { row: item, slip: janaSlipTeks(item.result) }
     if (invalid) return null
-    const computed = computeItem({ runId: run.id, person, profile, month, uplDays, absentDays: item.attendance_summary?.absence?.days || 0, summary: item.attendance_summary, adjustments: parsed, pcbYtd: item.inputs?.pcb_terkumpul })
+    const computed = computeItem({ runId: run.id, person, profile, month, uplDays, absentDays: live.absentDays, summary: live.summary, adjustments: parsed, pcbYtd: item.inputs?.pcb_terkumpul })
     return { ...computed, printRow: { ...computed.row, meal_benefit: item.meal_benefit } }
-  }, [locked, item, invalid, parsed, run.id, person, profile, month, uplDays])
+  }, [locked, item, invalid, parsed, run.id, person, profile, month, uplDays, live])
   const update = (key) => (event) => setAdj((prev) => ({ ...prev, [key]: event.target.value }))
-  const summary = item.attendance_summary || {}
+  const summary = live.summary
   const absence = summary.absence || { dates: [], days: 0, awol: [] }
 
   async function save() {
@@ -154,7 +166,13 @@ export default function PayrollRuns({ staff, profiles }) {
     const [{ data, error: loadError }, monthData] = await Promise.all([supabase.from('payroll_items').select('*').eq('run_id', run.id), loadMonthData(varMonth).catch((e) => ({ error: e }))])
     if (loadError) { setError(loadError.message); return }
     setItems(data || [])
-    if (monthData.error) { setError(`Could not load attendance/leave/ABSENT for ${monthLabel(`${varMonth}-01`)}: ${monthData.error.message}`); return }
+    if (monthData.error) {
+      // Never keep another run's attendance/leave/ABSENT data on screen.
+      setContext({ upl: {}, holidays: [], absence: {} })
+      setError(`Could not load attendance/leave/ABSENT for ${monthLabel(`${varMonth}-01`)}: ${monthData.error.message}`)
+      return
+    }
+    setError((prev) => (prev.startsWith('Could not load attendance/leave/ABSENT') ? '' : prev))
     const holidayDates = new Set(monthData.holidays.map((h) => h.holiday_date))
     setContext({
       holidays: monthData.holidays,
@@ -206,7 +224,7 @@ export default function PayrollRuns({ staff, profiles }) {
         if (person.is_active === false && !profile.date_left) { skipped.push(`${person.nickname || person.full_name}: inactive with no date left`); continue }
         const attendanceSummary = summarizeAttendance(attendance.filter((a) => a.staff_id === person.id), { hoursPerDay: Number(profile.working_hours_per_day), holidayDates, month: varMonth, otEligible: profile.layak_ot === true, workHours: companyResult.company })
         const absence = summarizeAbsences({ absences, attendance, leaves, staffId: person.id, month: varMonth, holidayDates, profile })
-        const summary = { ...attendanceSummary, problems: [...attendanceSummary.problems, ...absence.problems], absence: { dates: absence.dates, days: absence.days, awol: absence.awol } }
+        const summary = { ...attendanceSummary, problems: [...attendanceSummary.problems, ...absence.problems], absence }
         const adjustments = keepAdjustments && existing[person.id] ? existing[person.id].inputs.adjustments : defaultAdjustments(summary)
         const pcbYtd = pcbYearToDate(priorItems.filter((p) => p.staff_id === person.id))
         rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, varMonth), absentDays: absence.days, summary, adjustments, pcbYtd }).row)
@@ -345,6 +363,6 @@ export default function PayrollRuns({ staff, profiles }) {
       <div className="mt-5 flex flex-wrap gap-2">{Object.entries(REPORTS).map(([key, report]) => <Button key={key} variant="secondary" onClick={() => downloadCsv(`${selected.period.slice(0, 7)}-${key}${locked ? '' : '-DRAFT'}.csv`, report.build(items, people, profiles))}><Download size={15} /> {report.label}</Button>)}</div>
     </Card>}
 
-    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} company={company} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
+    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} currentAbsence={context.absence?.[editing.staff_id]} company={company} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
   </div>
 }
