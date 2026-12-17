@@ -25,3 +25,16 @@ export function ledgerTotals(rows) {
   const dp = (value) => value.toDecimalPlaces(2).toNumber()
   return { moneyIn: dp(moneyIn), moneyOut: dp(moneyOut), net: dp(moneyIn.minus(moneyOut)), count, excludedCount }
 }
+
+/**
+ * Account totals: every row counts, including rows excluded from the meal cost,
+ * because that money still moved in or out of the GXBank account.
+ */
+export function ledgerAccountTotals(rows) {
+  return ledgerTotals((rows || []).map((row) => ({ ...row, excluded: false })))
+}
+
+/** Account balance (in − out, all rows including excluded) dated on or before `date` ('YYYY-MM-DD'). */
+export function ledgerBalanceUpTo(rows, date) {
+  return ledgerAccountTotals((rows || []).filter((row) => row.txn_date <= date)).net
+}

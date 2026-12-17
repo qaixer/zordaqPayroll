@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownLeft, ArrowUpRight, Eye, EyeOff, Mail, Plus, Trash2, Wallet } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { ledgerMonthRange, ledgerTotals } from '../lib/payroll/meal_ledger.js'
+import { ledgerAccountTotals, ledgerBalanceUpTo, ledgerMonthRange, ledgerTotals } from '../lib/payroll/meal_ledger.js'
 import { Badge, Button, Card, Empty, Field, Input, Select } from './ui'
 
 const rm = (value) => `RM ${Number(value || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -12,10 +12,28 @@ const formatTime = (iso) => new Date(iso).toLocaleString('en-MY', { timeZone: 'A
 const TYPE_LABEL = { received: 'Money in', transfer: 'Transfer', payment: 'Payment', other: 'Manual' }
 const emptyForm = () => ({ txn_date: today(), direction: 'out', amount: '', counterparty: '', note: '' })
 
+// Every ledger row (only the columns totals need), read in pages of 1000 (the API's row limit).
+// Keyset paging on id, so rows added or removed meanwhile cannot shift a page and be counted twice.
+async function loadAllRows() {
+  const all = []
+  let lastId = null
+  for (;;) {
+    let query = supabase.from('payroll_meal_ledger').select('id, txn_date, direction, amount, excluded').order('id').limit(1000)
+    if (lastId) query = query.gt('id', lastId)
+    const { data, error } = await query
+    if (error) return { data: null, error }
+    all.push(...data)
+    if (data.length < 1000) return { data: all, error: null }
+    lastId = data[data.length - 1].id
+  }
+}
+
 export default function MealLedger() {
   const [month, setMonth] = useState(currentMonth)
   const [rows, setRows] = useState([])
   const [lastImport, setLastImport] = useState(null)
+  const [allRows, setAllRows] = useState([])
+  const [allError, setAllError] = useState('')
   const [form, setForm] = useState(emptyForm)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -26,18 +44,23 @@ export default function MealLedger() {
   async function load(forMonth = month) {
     if (!forMonth) return
     const { from, to } = ledgerMonthRange(forMonth)
-    const [list, latest] = await Promise.all([
+    const [list, latest, everything] = await Promise.all([
       supabase.from('payroll_meal_ledger').select('*').gte('txn_date', from).lte('txn_date', to).order('txn_date', { ascending: false }).order('email_at', { ascending: false, nullsFirst: false }),
       supabase.from('payroll_meal_ledger').select('created_at').eq('source', 'gmail').order('created_at', { ascending: false }).limit(1),
+      loadAllRows(),
     ])
     if (monthRef.current !== forMonth) return
     const loadError = list.error || latest.error
+    setAllError(everything.error ? everything.error.message : '')
+    if (!everything.error) setAllRows(everything.data || [])
     if (loadError) { setError(loadError.message); return }
     setError(''); setRows(list.data || []); setLastImport(latest.data?.[0]?.created_at || null)
   }
   useEffect(() => { load() }, [month])
 
   const totals = useMemo(() => ledgerTotals(rows), [rows])
+  const allTime = useMemo(() => ledgerAccountTotals(allRows), [allRows])
+  const monthEndBalance = useMemo(() => (month ? ledgerBalanceUpTo(allRows, ledgerMonthRange(month).to) : 0), [allRows, month])
   const update = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))
 
   async function add(event) {
@@ -70,6 +93,16 @@ export default function MealLedger() {
 
   return <div className="grid gap-5">
     <Card>
+      <h2 className="text-xl font-black text-white">All time</h2>
+      <p className="mt-1 text-sm text-slate-500">Every recorded GXBank transaction, including rows excluded from meal cost. If the account had money before the first record, add it once as a manual Money in entry (note: Opening balance) so the balance matches the GXBank app.</p>
+      {allError && <div className="mt-3 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">All-time totals could not load: {allError}</div>}
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <div className="rounded-2xl bg-white/[.04] p-4"><div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><ArrowDownLeft size={14} className="text-lime" /> Total money in</div><div className="mt-2 text-2xl font-black text-white">{rm(allTime.moneyIn)}</div></div>
+        <div className="rounded-2xl bg-white/[.04] p-4"><div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><ArrowUpRight size={14} className="text-ember" /> Total money out</div><div className="mt-2 text-2xl font-black text-white">{rm(allTime.moneyOut)}</div></div>
+        <div className="rounded-2xl border border-electric/30 bg-electric/10 p-4"><div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-electric"><Wallet size={14} /> Accumulated balance</div><div className={`mt-2 text-2xl font-black ${allTime.net < 0 ? 'text-red-200' : 'text-white'}`}>{rm(allTime.net)}</div></div>
+      </div>
+    </Card>
+    <Card>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div><h2 className="text-xl font-black text-white">Meal money</h2><p className="mt-1 text-sm text-slate-500">GXBank account for staff lunch. Alerts from Gmail are added automatically. Money out for a month is offered as the meal cost of the next month's payroll run (same as OT).</p></div>
         <Field label="Month"><Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></Field>
@@ -77,7 +110,7 @@ export default function MealLedger() {
       <div className="mt-5 grid gap-3 sm:grid-cols-3">
         <div className="rounded-2xl bg-white/[.04] p-4"><div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><ArrowDownLeft size={14} className="text-lime" /> Money in</div><div className="mt-2 text-2xl font-black text-white">{rm(totals.moneyIn)}</div></div>
         <div className="rounded-2xl bg-white/[.04] p-4"><div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><ArrowUpRight size={14} className="text-ember" /> Money out (meal cost)</div><div className="mt-2 text-2xl font-black text-white">{rm(totals.moneyOut)}</div></div>
-        <div className="rounded-2xl bg-white/[.04] p-4"><div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><Wallet size={14} className="text-electric" /> In − out</div><div className="mt-2 text-2xl font-black text-white">{rm(totals.net)}</div></div>
+        <div className="rounded-2xl bg-white/[.04] p-4"><div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500"><Wallet size={14} className="text-electric" /> In − out this month</div><div className="mt-2 text-2xl font-black text-white">{rm(totals.net)}</div><div className="mt-1 text-xs text-slate-400">Balance at month end: <b className="text-slate-200">{rm(monthEndBalance)}</b></div></div>
       </div>
       <div className="mt-3 flex items-center gap-2 text-xs text-slate-500"><Mail size={13} /> {lastImport ? `Last Gmail import: ${formatTime(lastImport)}` : 'No Gmail import yet.'}{totals.excludedCount > 0 && ` · ${totals.excludedCount} excluded from totals`}</div>
       {error && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
