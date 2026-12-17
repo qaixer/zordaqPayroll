@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(supabase db push*)",
+      "Bash(supabase db reset*)",
+      "Bash(supabase migration up*)",
+      "Bash(supabase migration repair*)",
+      "Bash(npx supabase db push*)",
+      "Bash(npx supabase db reset*)",
+      "Bash(npx supabase migration up*)",
+      "Bash(npx supabase migration repair*)"
+    ]
+  }
+}
