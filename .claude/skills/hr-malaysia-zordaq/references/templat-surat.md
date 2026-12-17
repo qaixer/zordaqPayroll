@@ -547,3 +547,61 @@ Tandatangan: _______________________   Tarikh: _______________________
 
 Disaksikan oleh Penyelia Institusi (jika perlu): _______________________
 ```
+
+---
+
+## 11. Notis Siasatan Dalaman (Domestic Inquiry) — baru, HR Fasa 3
+
+Dijana oleh app dari langkah `di_notice` kes (tarikh DI = `due_date`). Status: **draf Hani, belum disemak peguam**. Hak (a)–(c) ialah amalan keadilan asasi (natural justice) dalam DI, `[SUMBER SEKUNDER]` (amalan Mahkamah Perusahaan), bukan teks Akta Kerja. Hak diiringi rakan sekerja tidak dimasukkan: tentukan dengan Paan/peguam jika mahu.
+
+```text
+NOTIS SIASATAN DALAMAN (DOMESTIC INQUIRY)
+
+Merujuk kepada Surat Tunjuk Sebab bertarikh [DD Bulan YYYY] [dan jawapan tuan/puan bertarikh DD Bulan YYYY / yang tidak dijawab dalam tempoh ditetapkan], Syarikat memutuskan untuk mengadakan Siasatan Dalaman (Domestic Inquiry) berhubung pertuduhan berikut:
+
+PERTUDUHAN
+[Pertuduhan dari rekod kes: tarikh, masa, tempat, fakta]
+
+Siasatan Dalaman akan diadakan seperti berikut:
+Tarikh : [DD Bulan YYYY]
+Masa   : [Masa]
+Tempat : [Tempat]
+
+Tuan/Puan diminta hadir dan berhak:
+(a) memberi keterangan bagi membela diri;
+(b) membawa saksi serta mengemukakan dokumen atau bukti yang berkaitan; dan
+(c) menyoal saksi yang dipanggil oleh Syarikat.
+
+Sekiranya tuan/puan tidak hadir tanpa alasan munasabah, Siasatan Dalaman akan diteruskan tanpa kehadiran tuan/puan dan keputusan akan dibuat berdasarkan keterangan yang ada.
+
+[Jika digantung untuk siasatan:] Tuan/Puan digantung kerja bagi tujuan siasatan dari [tarikh] hingga [tarikh] dengan bayaran [X]% gaji (Seksyen 14(2) Akta Kerja 1955). Sekiranya siasatan tidak mendapati sebarang salah laku, gaji yang ditahan akan dibayar semula.
+```
+
+English version: "NOTICE OF DOMESTIC INQUIRY" dengan kandungan sama (lihat `src/lib/hr/letters.js`, `diNoticeBody`).
+
+## 12. Surat Keputusan Siasatan Dalaman — baru, HR Fasa 3
+
+Hanya untuk kes **ditutup** yang ada dapatan DI, dengan keputusan selain penamatan (turun pangkat, gantung tanpa gaji, amaran, gugur/tiada tindakan). Penamatan guna templat 5. Status: **draf Hani, belum disemak peguam**.
+
+```text
+KEPUTUSAN SIASATAN DALAMAN
+
+Merujuk kepada Siasatan Dalaman yang diadakan pada [tarikh DI] berhubung pertuduhan berikut:
+[Pertuduhan dari rekod kes]
+
+Panel Siasatan Dalaman mendapati pertuduhan tersebut [TERBUKTI / TERBUKTI SEBAHAGIANNYA / TIDAK TERBUKTI].
+
+[Satu daripada:]
+- Turun pangkat: Syarikat memutuskan untuk menurunkan pangkat tuan/puan ke jawatan [jawatan baru] berkuat kuasa [tarikh] (Seksyen 14(1)(b) Akta Kerja 1955).
+- Gantung tanpa gaji: Syarikat memutuskan untuk menggantung kerja tuan/puan tanpa gaji dari [tarikh] hingga [tarikh] ([n] hari) (Seksyen 14(1)(c) Akta Kerja 1955). Tuan/Puan dikehendaki kembali bertugas pada [tarikh].
+- Amaran: Syarikat memutuskan untuk mengeluarkan Surat Amaran [Pertama/Kedua/Terakhir] kepada tuan/puan, yang akan direkodkan ke dalam fail peribadi tuan/puan.
+- Tidak terbukti: Tuan/Puan dengan ini dibebaskan daripada pertuduhan tersebut dan tiada tindakan tatatertib diambil. [Gaji yang ditahan semasa penggantungan bagi tujuan siasatan dari [tarikh] hingga [tarikh] akan dibayar semula kepada tuan/puan (Seksyen 14(2) Akta Kerja 1955).]
+
+Alasan keputusan: [alasan dari rekod kes]
+```
+
+## 13. Nota penjanaan surat dalam app (HR Fasa 3)
+
+- Surat dijana dalam tab HR → Discipline → kes → **Letters**. Templat 3 (show cause), 4 (amaran), 5 (penamatan), 11 dan 12 di atas. Templat 2 (offer, dengan klausa 6 untuk tempoh tetap), 7, 8, 9 dan 10 dijana dalam HR → Contracts → staff → **Contract letters** dari rekod kontrak. Versi English untuk templat 7–10 diterjemah dalam app (`src/lib/hr/contractLetters.js`) `[PERLU SEMAK]`: belum disemak peguam. "[X] bulan" / "[3 / 6] bulan" diganti tarikh sebenar dari kontrak (tarikh mula, tamat, tamat percubaan).
+- Penamatan s15(2) guna ayat: "tuan/puan disifatkan telah memecahkan kontrak perkhidmatan di bawah Seksyen 15(2) Akta Kerja 1955". Maksud s15(2) (tidak hadir > 2 hari bekerja berturut-turut tanpa cuti dan tanpa alasan munasabah yang dimaklumkan) `[PERLU SEMAK]`: ayat surat belum dibandingkan perkataan demi perkataan dengan teks Akta 265 terkini.
+- No. rujukan `HR/<tahun>/<nnn>` diberi oleh database bila surat disimpan. Surat disimpan append-only; silap = void dengan sebab, jana semula.

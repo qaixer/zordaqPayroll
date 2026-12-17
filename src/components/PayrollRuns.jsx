@@ -7,8 +7,7 @@ import { REPORTS, downloadCsv } from '../lib/payroll/reports.js'
 import { loadCompany } from './CompanySettings'
 import { supabase } from '../lib/supabase'
 import { janaSlipTeks, keJson, kiraPayroll } from '../lib/payroll/payroll_engine.js'
-import { suspensionsInMonth } from '../lib/hr/discipline.js'
-import { buildEngineInput, countUplDays, defaultAdjustments, defaultPayDate, dayOfWeek, detectHolidayPayForfeits, employedInMonth, forfeitedHolidayDates, holidayWindow, monthRange, pcbYearToDate, previousMonth, REST_DAY, summarizeAbsences, summarizeAttendance } from '../lib/payroll/month.js'
+import { buildEngineInput, countUplDays, defaultAdjustments, defaultPayDate, dayOfWeek, detectHolidayPayForfeits, employedInMonth, forfeitedHolidayDates, holidayWindow, monthRange, pcbYearToDate, pendingWageRestorations, previousMonth, REST_DAY, restoredWageLines, summarizeAbsences, summarizeAttendance, summarizeSuspensions } from '../lib/payroll/month.js'
 import { Badge, Button, Card, Empty, Field, Input } from './ui'
 
 const rm = (value) => `RM ${Number(value || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -36,8 +35,15 @@ async function fetchAll(build, pageSize = 1000) {
 function computeItem({ runId, person, profile, month, uplDays, absentDays = 0, summary, adjustments, pcbYtd }) {
   // s60D(2): only holidays detected for this item can be forfeited; drop any other ticked date before saving.
   const forfeitable = summary?.holiday_forfeit?.dates || []
-  const cleanAdjustments = { ...adjustments, cuti_umum_hilang: forfeitedHolidayDates(adjustments, forfeitable) }
-  const inputs = buildEngineInput({ person, profile, month, uplDays, absentDays, forfeitableHolidays: forfeitable, adjustments: cleanAdjustments, pcbYtd, variablesMonth: previousMonth(month) })
+  // s14: suspension days of the variables month, and withheld inquiry wages the admin ticked to pay back.
+  const suspensionLines = summary?.suspension?.lines || []
+  const pendingRestorations = summary?.wage_restore || []
+  const cleanAdjustments = {
+    ...adjustments,
+    cuti_umum_hilang: forfeitedHolidayDates(adjustments, forfeitable),
+    gantung_dipulang: restoredWageLines(adjustments, pendingRestorations).map((r) => r.case_id),
+  }
+  const inputs = buildEngineInput({ person, profile, month, uplDays, absentDays, forfeitableHolidays: forfeitable, suspensionLines, pendingRestorations, adjustments: cleanAdjustments, pcbYtd, variablesMonth: previousMonth(month) })
   const raw = kiraPayroll(inputs)
   const result = keJson(raw)
   return {
@@ -64,9 +70,14 @@ function computeItem({ runId, person, profile, month, uplDays, absentDays = 0, s
  * ABSENT and s60D(2) holiday flags for a draft item, taken from the same live data as UPL so a date is never charged
  * twice (e.g. ABSENT resolved to UPL after the run was calculated). Returns the summary to store and the day count.
  */
-function liveAbsenceSummary(stored, current, currentForfeit) {
+function liveAbsenceSummary(stored, current, currentForfeit, currentSuspension, currentRestore) {
   let summary = stored || {}
   if (currentForfeit) summary = { ...summary, holiday_forfeit: currentForfeit }
+  if (currentRestore) summary = { ...summary, wage_restore: currentRestore }
+  if (currentSuspension) {
+    const oldSuspensionProblems = new Set(summary.suspension?.problems || [])
+    summary = { ...summary, problems: [...new Set([...(summary.problems || []).filter((p) => !oldSuspensionProblems.has(p)), ...currentSuspension.problems])], suspension: currentSuspension }
+  }
   if (!current) return { summary, absentDays: summary.absence?.days || 0 }
   const oldAbsenceProblems = new Set(summary.absence?.problems || [])
   const problems = [...new Set([...(summary.problems || []).filter((p) => !oldAbsenceProblems.has(p)), ...current.problems])]
@@ -83,16 +94,16 @@ function dateChanges(name, before, now, addedLabel, removedLabel) {
   return [`${name}: ${[added.length ? `${addedLabel} ${added.map(formatDay).join(', ')}` : '', removed.length ? `${removedLabel} ${removed.map(formatDay).join(', ')}` : ''].filter(Boolean).join('; ')}`]
 }
 
-function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, currentForfeit, dataLoaded, company, onClose, onSaved }) {
+function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, currentForfeit, currentSuspension, currentRestore, dataLoaded, company, onClose, onSaved }) {
   const locked = run.status === 'finalised'
-  const [adj, setAdj] = useState(() => ({ ...item.inputs.adjustments, jam_normal_hari_rehat: (item.inputs.adjustments.jam_normal_hari_rehat || []).join(', '), cuti_umum_hilang: item.inputs.adjustments.cuti_umum_hilang || [] }))
+  const [adj, setAdj] = useState(() => ({ ...item.inputs.adjustments, jam_normal_hari_rehat: (item.inputs.adjustments.jam_normal_hari_rehat || []).join(', '), cuti_umum_hilang: item.inputs.adjustments.cuti_umum_hilang || [], gantung_dipulang: item.inputs.adjustments.gantung_dipulang || [] }))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const month = run.period.slice(0, 7)
   const parsed = useMemo(() => ({ ...adj, jam_normal_hari_rehat: String(adj.jam_normal_hari_rehat || '').split(',').map((v) => v.trim()).filter(Boolean).map(Number) }), [adj])
   const invalid = ['jam_ot_biasa', 'hari_kerja_cuti_umum', 'jam_ot_cuti_umum', 'elaun_lain_atau_bonus', 'potongan_lain', 'baki_cuti_tahunan_tunai'].some((key) => !Number.isFinite(Number(adj[key])) || Number(adj[key]) < 0) || parsed.jam_normal_hari_rehat.some((v) => !Number.isFinite(v) || v < 0)
   // A finalised payslip always shows the stored result, never a recalculation from today's profile.
-  const live = useMemo(() => (locked ? { summary: item.attendance_summary || {} } : liveAbsenceSummary(item.attendance_summary, currentAbsence, currentForfeit)), [locked, item, currentAbsence, currentForfeit])
+  const live = useMemo(() => (locked ? { summary: item.attendance_summary || {} } : liveAbsenceSummary(item.attendance_summary, currentAbsence, currentForfeit, currentSuspension, currentRestore)), [locked, item, currentAbsence, currentForfeit, currentSuspension, currentRestore])
   const preview = useMemo(() => {
     if (locked) return { row: item, slip: janaSlipTeks(item.result) }
     if (invalid) return null
@@ -109,6 +120,16 @@ function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, curre
     if (event.target.checked) next.add(date); else next.delete(date)
     return { ...prev, cuti_umum_hilang: [...next].sort() }
   })
+  const suspensionLines = summary.suspension?.lines || []
+  const restoreOptions = summary.wage_restore || []
+  // Finalised: show what was paid back (stored result), not today's pending list.
+  const restoredPaid = item.result?.pendapatan?.pulangan_gantung_butiran || []
+  const restoreTicked = new Set(locked ? restoredPaid.map((r) => r.kes) : adj.gantung_dipulang)
+  const toggleRestore = (caseId) => (event) => setAdj((prev) => {
+    const next = new Set(prev.gantung_dipulang || [])
+    if (event.target.checked) next.add(caseId); else next.delete(caseId)
+    return { ...prev, gantung_dipulang: [...next] }
+  })
 
   async function save() {
     if (!preview) { setError('Fix the highlighted values first.'); return }
@@ -122,7 +143,7 @@ function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, curre
 
   return <div className="fixed inset-0 z-50 grid place-items-start overflow-y-auto bg-black/70 p-4">
     <Card className="mx-auto my-6 w-full max-w-5xl">
-      <div className="flex items-start justify-between gap-3"><div><Badge tone={locked ? 'neutral' : 'blue'}>{monthLabel(run.period)} · {locked ? 'Finalised' : 'Draft'}</Badge><h2 className="mt-3 text-xl font-black text-white">{person.nickname || person.full_name}</h2><p className="mt-1 text-sm text-slate-500">Basic {rm(profile.basic_salary)}{Number(profile.fixed_allowance) > 0 ? ` + fixed allowance ${rm(profile.fixed_allowance)}` : ''} · {profile.working_hours_per_day}h/day · UPL {uplDays} day(s) · ABSENT {absence.days} day(s)</p></div><button onClick={onClose} className="rounded-xl p-2 text-slate-500 hover:bg-white/5" aria-label="Close"><X size={18} /></button></div>
+      <div className="flex items-start justify-between gap-3"><div><Badge tone={locked ? 'neutral' : 'blue'}>{monthLabel(run.period)} · {locked ? 'Finalised' : 'Draft'}</Badge><h2 className="mt-3 text-xl font-black text-white">{person.nickname || person.full_name}</h2><p className="mt-1 text-sm text-slate-500">Basic {rm(profile.basic_salary)}{Number(profile.fixed_allowance) > 0 ? ` + fixed allowance ${rm(profile.fixed_allowance)}` : ''} · {profile.working_hours_per_day}h/day · UPL {uplDays} day(s) · ABSENT {absence.days} day(s){suspensionLines.length > 0 ? ` · suspended ${suspensionLines.reduce((n, l) => n + l.days, 0)} day(s)` : ''}</p></div><button onClick={onClose} className="rounded-xl p-2 text-slate-500 hover:bg-white/5" aria-label="Close"><X size={18} /></button></div>
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <div className="grid content-start gap-4">
           <div className="rounded-2xl border border-white/10 p-4 text-sm"><h3 className="text-xs font-black uppercase tracking-[.2em] text-electric">From attendance · {monthLabel(`${variablesMonthOf(run)}-01`)}</h3><div className="mt-3 grid grid-cols-2 gap-2 text-slate-300"><span>Days worked</span><b className="text-right text-white">{summary.days_worked ?? 0}</b><span>Total hours</span><b className="text-right text-white">{summary.total_hours ?? 0}</b><span>OT eligible</span><b className="text-right text-white">{summary.ot_eligible === false ? 'No' : summary.ot_eligible ? 'Yes' : '—'}</b>{summary.rule && <><span>Working hours</span><b className="text-right text-white">{summary.rule.work_start}–{summary.rule.work_end}, break {summary.rule.break_minutes} min</b></>}<span>Normal-day OT hours</span><b className="text-right text-white">{summary.jam_ot_biasa ?? 0}</b><span>Sunday hours (per day)</span><b className="text-right text-white">{(summary.jam_normal_hari_rehat || []).join(', ') || '—'}</b><span>Public holidays worked</span><b className="text-right text-white">{summary.hari_kerja_cuti_umum ?? 0}</b><span>Public holiday OT hours</span><b className="text-right text-white">{summary.jam_ot_cuti_umum ?? 0}</b></div>
@@ -131,6 +152,9 @@ function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, curre
             {absence.awol?.length > 0 && <div className="mt-3 rounded-xl bg-red-400/10 p-3 text-xs text-red-100">{absence.awol.map((a) => <div key={a.from}>{a.warning}</div>)}</div>}
             {forfeitFlags.length > 0 && <div className="mt-3 rounded-xl border border-ember/20 bg-ember/10 p-3 text-xs text-ember"><b>Possible holiday pay forfeit (s60D(2))</b><div className="mt-1 text-slate-300">Absent without consent on the working day immediately before or after a public holiday. Holiday pay is lost only if there was no reasonable excuse: your decision. Unticked = paid in full. Each ticked day deducts ORP (wages ÷ 26).</div>
               <div className="mt-2 grid gap-2">{forfeitFlags.map((f) => <label key={f.date} className="flex items-start gap-2 rounded-lg bg-black/20 p-2 text-slate-200"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-[#ff8a4c]" disabled={locked} checked={ticked.has(f.date)} onChange={toggleForfeit(f.date)} /><span><b className="text-white">{formatDay(f.date)}{f.name ? ` – ${f.name}` : ''}</b><span className="block text-slate-400">ABSENT: {f.absent_dates.map(formatDay).join(', ')}</span><span className="block">No reasonable excuse – forfeit holiday pay</span></span></label>)}</div></div>}
+            {suspensionLines.length > 0 && <div className="mt-3 rounded-xl bg-white/[.04] p-3 text-xs text-slate-300"><b className="text-white">Suspension (s14), from HR:</b><ul className="mt-1 list-disc pl-4">{suspensionLines.map((l) => <li key={`${l.case_id}-${l.kind}-${l.pay_percent}`}>{l.kind === 'inquiry' ? 'For inquiry, s14(2)' : 'Punishment without wages, s14(1)(c)'}: {formatDay(l.from)} – {formatDay(l.to)}, {l.days} day(s) at {l.pay_percent}% pay</li>)}</ul><div className="mt-1 text-slate-500">Deducted: wages (basic + fixed allowance) ÷ days in that month × days × unpaid %. Same effect on EPF/SOCSO/EIS/PCB as UPL.</div></div>}
+            {(locked ? restoredPaid.length > 0 : restoreOptions.length > 0) && <div className="mt-3 rounded-xl border border-lime/20 bg-lime/10 p-3 text-xs text-lime"><b>Wages withheld during inquiry suspension (s14(2))</b><div className="mt-1 text-slate-300">The inquiry found no misconduct (recorded in HR). Tick to pay back in this run. Amount = what earlier finalised payslips deducted for the case, less anything already paid back.</div>
+              <div className="mt-2 grid gap-2">{(locked ? restoredPaid.map((r) => ({ case_id: r.kes, amount: r.jumlah })) : restoreOptions).map((r) => <label key={r.case_id} className="flex items-start gap-2 rounded-lg bg-black/20 p-2 text-slate-200"><input type="checkbox" className="mt-0.5 h-4 w-4 accent-[#b6f36b]" disabled={locked} checked={restoreTicked.has(r.case_id)} onChange={toggleRestore(r.case_id)} /><span><b className="text-white">Pay back {rm(r.amount)}</b>{r.restored_on && <span className="block text-slate-400">Wages restored recorded {formatDay(r.restored_on)}</span>}</span></label>)}</div></div>}
             {summary.problems?.length > 0 && <div className="mt-3 rounded-xl bg-ember/10 p-3 text-xs text-ember"><b>Check attendance:</b><ul className="mt-1 list-disc pl-4">{summary.problems.map((p) => <li key={p}>{p}</li>)}</ul></div>}</div>
           <div className="grid gap-4 rounded-2xl border border-white/10 p-4"><h3 className="text-xs font-black uppercase tracking-[.2em] text-electric">Admin review</h3>
             <div className="grid gap-4 sm:grid-cols-2"><Field label="Normal-day OT hours"><Input disabled={locked} type="number" min="0" step="0.25" value={adj.jam_ot_biasa} onChange={update('jam_ot_biasa')} /></Field><Field label="Sunday hours" hint="One value per Sunday worked, comma separated"><Input disabled={locked} value={adj.jam_normal_hari_rehat} onChange={update('jam_normal_hari_rehat')} placeholder="4, 8" /></Field></div>
@@ -156,7 +180,7 @@ export default function PayrollRuns({ staff, profiles }) {
   const [runs, setRuns] = useState([])
   const [selectedId, setSelectedId] = useState(null)
   const [items, setItems] = useState([])
-  const [context, setContext] = useState({ upl: {}, holidays: [], absence: {}, forfeit: {}, loaded: false })
+  const [context, setContext] = useState({ upl: {}, holidays: [], absence: {}, forfeit: {}, suspension: {}, restore: {}, loaded: false })
   const [month, setMonth] = useState(currentMonth())
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -192,17 +216,36 @@ export default function PayrollRuns({ staff, profiles }) {
     const to = new Date(`${win.to}T23:59:59+08:00`); to.setUTCDate(to.getUTCDate() + 1)
     // Leave: all Approved types (UPL is counted by countUplDays; MC/AL are needed to skip ABSENT on paid leave).
     // ABSENT: workshop table attendance_absences, read only, active rows (status 'absent') only.
-    const [att, leaves, hols, abs] = await Promise.all([
+    // HR (s14): suspensions overlapping the month, and every "wages restored" entry (few rows; voided ones skipped).
+    const [att, leaves, hols, abs, hr] = await Promise.all([
       fetchAll(() => supabase.from('attendance').select('id, staff_id, type, timestamp').gte('timestamp', from.toISOString()).lte('timestamp', to.toISOString()).order('timestamp').order('id')),
       fetchAll(() => supabase.from('leave_requests').select('id, staff_id, type, status, start_date, end_date').eq('status', 'Approved').lte('start_date', win.to).gte('end_date', win.from).order('id')),
       supabase.from('payroll_public_holidays').select('holiday_date, name, verified').gte('holiday_date', win.from).lte('holiday_date', win.to),
       fetchAll(() => supabase.from('attendance_absences').select('id, staff_id, absence_date, status').eq('status', 'absent').gte('absence_date', win.from).lte('absence_date', win.to).order('id')),
+      fetchAll(() => supabase.from('payroll_hr_case_events').select('id, case_id, staff_id, event_type, event_date, suspension_kind, suspension_start, suspension_end, pay_percent, voided_at').is('voided_at', null)
+        .or(`and(event_type.eq.suspension,suspension_start.lte.${end},suspension_end.gte.${start}),event_type.eq.wages_restored`).order('id')),
     ])
-    const loadError = att.error || leaves.error || hols.error || abs.error
+    const loadError = att.error || leaves.error || hols.error || abs.error || hr.error
     if (loadError) throw new Error(loadError.message)
     const windowHolidays = hols.data || []
-    return { attendance: att.data || [], leaves: leaves.data || [], holidays: windowHolidays.filter((h) => h.holiday_date >= start && h.holiday_date <= end), windowHolidays, absences: abs.data || [] }
+    return { attendance: att.data || [], leaves: leaves.data || [], holidays: windowHolidays.filter((h) => h.holiday_date >= start && h.holiday_date <= end), windowHolidays, absences: abs.data || [], hrEvents: hr.data || [] }
   }
+
+  /** Payslips of finalised runs for staff with a "wages restored" entry (s14(2) pay-back is worked out from them). */
+  async function loadRestoreItems(hrEvents) {
+    const staffIds = [...new Set(hrEvents.filter((e) => e.event_type === 'wages_restored').map((e) => e.staff_id))]
+    if (!staffIds.length) return []
+    const { data: finalRuns, error: runError } = await supabase.from('payroll_runs').select('id').eq('status', 'finalised')
+    if (runError) throw new Error(runError.message)
+    if (!finalRuns?.length) return []
+    const { data, error: itemError } = await supabase.from('payroll_items').select('staff_id, result').in('run_id', finalRuns.map((r) => r.id)).in('staff_id', staffIds)
+    if (itemError) throw new Error(itemError.message)
+    return data || []
+  }
+
+  /** s14 suspension and s14(2) pay-back for one staff member (pure, from loadMonthData + loadRestoreItems). */
+  const suspensionFor = (monthData, staffId, varMonth, profile, absentDates) => summarizeSuspensions({ events: monthData.hrEvents, attendance: monthData.attendance, leaves: monthData.leaves, absentDates, staffId, month: varMonth, profile: profile || {} })
+  const restoreFor = (monthData, restoreItems, staffId) => pendingWageRestorations({ events: monthData.hrEvents, finalisedItems: restoreItems.filter((i) => i.staff_id === staffId), staffId })
 
   /** s60D(2) flags for one staff member in the variables month (pure, from loadMonthData). */
   const forfeitFor = (monthData, staffId, varMonth, profile) => detectHolidayPayForfeits({ absences: monthData.absences, attendance: monthData.attendance, leaves: monthData.leaves, holidays: monthData.windowHolidays, staffId, month: varMonth, profile: profile || {} })
@@ -210,42 +253,32 @@ export default function PayrollRuns({ staff, profiles }) {
   async function loadItems(run) {
     if (!run) { setItems([]); return }
     const varMonth = variablesMonthOf(run)
-    const [{ data, error: loadError }, monthData] = await Promise.all([supabase.from('payroll_items').select('*').eq('run_id', run.id), loadMonthData(varMonth).catch((e) => ({ error: e }))])
+    const [{ data, error: loadError }, monthData] = await Promise.all([supabase.from('payroll_items').select('*').eq('run_id', run.id), loadMonthData(varMonth).then(async (m) => ({ ...m, restoreItems: await loadRestoreItems(m.hrEvents) })).catch((e) => ({ error: e }))])
     if (loadError) { setError(loadError.message); return }
     setItems(data || [])
     if (monthData.error) {
       // Never keep another run's attendance/leave/ABSENT data on screen.
-      setContext({ upl: {}, holidays: [], absence: {}, forfeit: {}, loaded: false })
-      setError(`Could not load attendance/leave/ABSENT for ${monthLabel(`${varMonth}-01`)}: ${monthData.error.message}`)
+      setContext({ upl: {}, holidays: [], absence: {}, forfeit: {}, suspension: {}, restore: {}, loaded: false })
+      setError(`Could not load attendance/leave/ABSENT/suspension for ${monthLabel(`${varMonth}-01`)}: ${monthData.error.message}`)
       return
     }
     setError((prev) => (prev.startsWith('Could not load attendance/leave/ABSENT') ? '' : prev))
     const holidayDates = new Set(monthData.windowHolidays.map((h) => h.holiday_date))
+    const absence = Object.fromEntries(staff.map((p) => [p.id, summarizeAbsences({ ...monthData, staffId: p.id, month: varMonth, holidayDates, profile: profiles[p.id] || {} })]))
     setContext({
       loaded: true,
       holidays: monthData.holidays,
       upl: Object.fromEntries(staff.map((p) => [p.id, countUplDays(monthData.leaves, p.id, varMonth)])),
       // Current ABSENT per staff, compared with what each payslip stored (changes after calculation / finalise).
-      absence: Object.fromEntries(staff.map((p) => [p.id, summarizeAbsences({ ...monthData, staffId: p.id, month: varMonth, holidayDates, profile: profiles[p.id] || {} })])),
+      absence,
       // Current s60D(2) flags per staff, compared with what each payslip stored.
       forfeit: Object.fromEntries(staff.map((p) => [p.id, forfeitFor(monthData, p.id, varMonth, profiles[p.id])])),
+      // Current s14 suspension and s14(2) pay-back per staff, compared with what each payslip stored.
+      suspension: Object.fromEntries(staff.map((p) => [p.id, suspensionFor(monthData, p.id, varMonth, profiles[p.id], absence[p.id].dates)])),
+      restore: Object.fromEntries(staff.map((p) => [p.id, restoreFor(monthData, monthData.restoreItems, p.id)])),
     })
   }
   useEffect(() => { loadItems(selected) }, [selectedId, runs, staff.length, Object.keys(profiles).length])
-  // HR phase 2: suspensions (s14) in the OT/UPL month. The engine does not deduct them yet (HR phase 3),
-  // so the run only warns. Read-only; a load failure just hides the warning.
-  const [suspensions, setSuspensions] = useState([])
-  useEffect(() => {
-    setSuspensions([])
-    if (!selected) return undefined
-    let cancelled = false
-    const varMonth = variablesMonthOf(selected)
-    const { start, end } = monthRange(varMonth)
-    supabase.from('payroll_hr_case_events').select('case_id, staff_id, event_type, suspension_kind, suspension_start, suspension_end, pay_percent, voided_at')
-      .eq('event_type', 'suspension').is('voided_at', null).lte('suspension_start', end).gte('suspension_end', start)
-      .then(({ data, error: suspError }) => { if (!cancelled && !suspError) setSuspensions(suspensionsInMonth(data || [], varMonth)) })
-    return () => { cancelled = true }
-  }, [selectedId])
   // GXBank meal money out for the OT month (salary paid on the 28th uses the month before), offered as meal_cost.
   const [gxMealOut, setGxMealOut] = useState(null)
   useEffect(() => {
@@ -265,6 +298,7 @@ export default function PayrollRuns({ staff, profiles }) {
       const varMonth = variablesMonthOf(run)
       const [monthData, companyResult] = await Promise.all([loadMonthData(varMonth), loadCompany()])
       const { attendance, leaves, windowHolidays, absences } = monthData
+      const restoreItems = await loadRestoreItems(monthData.hrEvents)
       if (companyResult.error) throw new Error(companyResult.error)
       setCompany(companyResult.company)
       const holidayDates = new Set(windowHolidays.map((h) => h.holiday_date))
@@ -290,8 +324,9 @@ export default function PayrollRuns({ staff, profiles }) {
         const attendanceSummary = summarizeAttendance(attendance.filter((a) => a.staff_id === person.id), { hoursPerDay: Number(profile.working_hours_per_day), holidayDates, month: varMonth, otEligible: profile.layak_ot === true, workHours: companyResult.company })
         const absence = summarizeAbsences({ absences, attendance, leaves, staffId: person.id, month: varMonth, holidayDates, profile })
         const holidayForfeit = forfeitFor(monthData, person.id, varMonth, profile)
-        const summary = { ...attendanceSummary, problems: [...attendanceSummary.problems, ...absence.problems], absence, holiday_forfeit: holidayForfeit }
-        // Admin decisions (incl. s60D(2) ticks) are kept on Recalculate; computeItem drops ticks no longer detected.
+        const suspension = suspensionFor(monthData, person.id, varMonth, profile, absence.dates)
+        const summary = { ...attendanceSummary, problems: [...attendanceSummary.problems, ...absence.problems, ...suspension.problems], absence, holiday_forfeit: holidayForfeit, suspension, wage_restore: restoreFor(monthData, restoreItems, person.id) }
+        // Admin decisions (incl. s60D(2) and s14(2) ticks) are kept on Recalculate; computeItem drops ticks no longer valid.
         const adjustments = keepAdjustments && existing[person.id] ? existing[person.id].inputs.adjustments : defaultAdjustments(summary)
         const pcbYtd = pcbYearToDate(priorItems.filter((p) => p.staff_id === person.id))
         rows.push(computeItem({ runId: run.id, person, profile, month: monthKey, uplDays: countUplDays(leaves, person.id, varMonth), absentDays: absence.days, summary, adjustments, pcbYtd }).row)
@@ -323,6 +358,7 @@ export default function PayrollRuns({ staff, profiles }) {
     if (!context.loaded) { setError('Attendance, leave and ABSENT data for this run did not load. Reload the page before finalising.'); return }
     if (absenceChanges.length) { setError('ABSENT records changed since this run was calculated. Click Recalculate before finalising.'); return }
     if (forfeitChanges.length) { setError('Possible s60D(2) holiday pay forfeits changed since this run was calculated. Click Recalculate before finalising.'); return }
+    if (suspensionChanges.length) { setError('Suspensions or wages restored (HR) changed since this run was calculated. Click Recalculate before finalising.'); return }
     const blocked = items.filter((i) => i.blocked)
     if (blocked.length) { setError(`${blocked.length} payslip(s) are blocked. Fix them before finalising.`); return }
     const unverified = context.holidays.filter((h) => !h.verified)
@@ -391,11 +427,30 @@ export default function PayrollRuns({ staff, profiles }) {
     if (!stored || !current) return []
     return dateChanges(nameOf(item.staff_id), stored.dates || [], current.dates, 'possible holiday pay forfeit (s60D(2))', 'no longer a possible forfeit')
   })
+  // s14 suspension / s14(2) pay-back changed in HR after calculation. Items calculated before this feature have no
+  // stored `suspension`: finalised ones are not compared, draft ones are compared with none.
+  const suspensionChanges = items.flatMap((item) => {
+    const stored = item.attendance_summary?.suspension || (locked ? null : { signature: '' })
+    const current = context.suspension?.[item.staff_id]
+    const out = []
+    if (stored && current && (stored.signature || '') !== current.signature) out.push(`${nameOf(item.staff_id)}: suspension days ${locked ? 'changed after finalise' : 'changed'} (now ${current.lines.reduce((n, l) => n + l.days, 0)} day(s))`)
+    if (!locked) {
+      const storedRestore = (item.attendance_summary?.wage_restore || []).map((r) => `${r.case_id}:${r.amount}`).join(',')
+      const currentRestore = (context.restore?.[item.staff_id] || []).map((r) => `${r.case_id}:${r.amount}`).join(',')
+      if (context.loaded && storedRestore !== currentRestore) out.push(`${nameOf(item.staff_id)}: withheld suspension wages to pay back (s14(2)) changed`)
+    }
+    return out
+  })
+  // s14(2) pay-back offered but not ticked yet on the stored payslip.
+  const restoreWaiting = items.filter((item) => {
+    const ticked = new Set(item.inputs?.adjustments?.gantung_dipulang || [])
+    return (context.restore?.[item.staff_id] || []).some((r) => !ticked.has(r.case_id))
+  }).map((item) => nameOf(item.staff_id))
   const sorted = [...items].sort((a, b) => String(people[a.staff_id]?.nickname || '').localeCompare(String(people[b.staff_id]?.nickname || '')))
 
   return <div className="grid gap-5">
     <Card>
-      <div className="flex flex-wrap items-end justify-between gap-4"><div><h2 className="text-xl font-black text-white">Payroll runs</h2><p className="mt-1 text-sm text-slate-500">Paid on the 28th: basic salary for the pay month, with OT, Sunday, public holiday, UPL and unpaid absence (ABSENT) from the month before. Review, then finalise.</p></div>
+      <div className="flex flex-wrap items-end justify-between gap-4"><div><h2 className="text-xl font-black text-white">Payroll runs</h2><p className="mt-1 text-sm text-slate-500">Paid on the 28th: basic salary for the pay month, with OT, Sunday, public holiday, UPL, unpaid absence (ABSENT) and suspension (HR) from the month before. Review, then finalise.</p></div>
         <div className="flex flex-wrap items-end gap-2"><Field label="Month"><Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></Field><Button disabled={Boolean(busy) || !month} onClick={createRun}><Calculator size={16} /> Create draft</Button></div></div>
       {runs.length > 0 && <div className="mt-5 flex flex-wrap gap-2">{runs.map((r) => <button key={r.id} onClick={() => setSelectedId(r.id)} className={`flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-bold ${r.id === selectedId ? 'bg-electric text-ink' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}>{monthLabel(r.period)} {r.status === 'finalised' && <Lock size={13} />}</button>)}</div>}
       {busy && <div className="mt-4 text-sm text-electric">{busy}</div>}
@@ -415,7 +470,8 @@ export default function PayrollRuns({ staff, profiles }) {
           {!locked && gxMealOut > 0 && Number(selected.meal_cost ?? -1) !== gxMealOut && <Button variant="secondary" className="mt-2 w-full" disabled={Boolean(busy)} onClick={() => saveMealCost(gxMealOut)}>Use GXBank total ({monthLabel(`${variablesMonthOf(selected)}-01`)}): {rm(gxMealOut)}</Button>}</div>
       </div>
       {context.holidays.some((h) => !h.verified) && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" />The OT/UPL month has unverified public holidays: {context.holidays.filter((h) => !h.verified).map((h) => `${h.name} (${h.holiday_date})`).join(', ')}.</div>}
-      {suspensions.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div><b>Suspension recorded in HR for {monthLabel(`${variablesMonthOf(selected)}-01`)}:</b><ul className="mt-1 list-disc pl-4">{suspensions.map((s) => <li key={`${s.caseId}-${s.from}`}>{nameOf(s.staffId)}: {s.kind === 'inquiry' ? 'inquiry suspension (s14(2))' : 'suspension without wages (s14(1)(c))'} {s.from} to {s.to}, {s.days} day(s) at {s.payPercent}% pay</li>)}</ul>The payroll engine does not deduct suspension yet. Decide the pay for these days before finalising{locked ? ' (this run is locked: adjust in next month\'s run)' : ''}.</div></div>}
+      {suspensionChanges.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div><b>HR suspension records changed {locked ? 'after this run was finalised' : 'since this run was calculated'}:</b><ul className="mt-1 list-disc pl-4">{suspensionChanges.map((c) => <li key={c}>{c}</li>)}</ul>{locked ? 'This run is locked. Make the adjustment in next month\'s run.' : 'Click Recalculate to apply them.'}</div></div>}
+      {!locked && restoreWaiting.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-lime/20 bg-lime/10 p-3 text-sm text-lime"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div>Withheld inquiry-suspension wages are waiting to be paid back (s14(2)) for: {restoreWaiting.join(', ')}. Open Review and tick them (unticked = not paid this month).</div></div>}
       {forfeitChanges.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div><b>Possible s60D(2) holiday pay forfeits changed {locked ? 'after this run was finalised' : 'since this run was calculated'}:</b><ul className="mt-1 list-disc pl-4">{forfeitChanges.map((c) => <li key={c}>{c}</li>)}</ul>{locked ? 'This run is locked. Make any adjustment in next month\'s run.' : 'Click Recalculate, then review the ticks.'}</div></div>}
       {absenceChanges.length > 0 && <div className="mt-4 flex gap-2 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember"><AlertTriangle size={16} className="mt-0.5 shrink-0" /><div><b>ABSENT records changed {locked ? 'after this run was finalised' : 'since this run was calculated'}:</b><ul className="mt-1 list-disc pl-4">{absenceChanges.map((c) => <li key={c}>{c}</li>)}</ul>{locked ? 'This run is locked. Make the adjustment in next month\'s run.' : 'Click Recalculate to apply them.'}</div></div>}
       <div className="mt-5 grid gap-4 sm:grid-cols-4">{[['Gross pay', totals.gross], ['Employee deductions', totals.ded], ['Net pay', totals.net], ['Employer EPF/SOCSO/EIS', totals.employer]].map(([label, value]) => <div key={label} className="rounded-2xl bg-white/[.04] p-4"><div className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</div><div className="mt-2 text-xl font-black text-white">{rm(value)}</div></div>)}</div>
@@ -424,7 +480,7 @@ export default function PayrollRuns({ staff, profiles }) {
           const person = people[item.staff_id] || {}
           const ot = Number(item.result?.pendapatan?.ot_hari_biasa || 0) + Number(item.result?.pendapatan?.ot_hari_rehat_dan_cuti_umum || 0)
           const realWarnings = (item.warnings || []).filter((w) => !w.startsWith('PCB ialah ANGGARAN') && !w.startsWith('Jadual PERKESO/SIP rasmi'))
-          return <tr key={item.id}><td className="py-3"><div className="font-bold text-white">{person.nickname || person.full_name || '—'}</div>{item.inputs?.adjustments?.catatan && <div className="text-xs text-slate-500">{item.inputs.adjustments.catatan}</div>}{item.attendance_summary?.absence?.days > 0 && <div className="text-xs text-slate-400">Unpaid absence: {item.attendance_summary.absence.days} day(s)</div>}{(item.attendance_summary?.absence?.awol || []).map((a) => <div key={a.from} className="text-xs font-bold text-red-300">{a.warning}</div>)}{item.attendance_summary?.holiday_forfeit?.flags?.length > 0 && <div className="text-xs text-ember">Possible holiday pay forfeit (s60D(2)): {item.attendance_summary.holiday_forfeit.flags.length} holiday(s){Number(item.result?.pendapatan?.hari_cuti_umum_hilang || 0) > 0 ? `, ${Number(item.result.pendapatan.hari_cuti_umum_hilang)} forfeited` : ', paid'}</div>}</td><td className="py-3 text-slate-300">{item.attendance_summary?.days_worked ?? 0}</td><td className="py-3 text-slate-300">{rm(ot)}</td><td className="py-3 text-slate-400">{Number(item.meal_benefit) > 0 ? rm(item.meal_benefit) : '—'}</td><td className="py-3 text-right text-white">{rm(item.gross_pay)}</td><td className="py-3 text-right text-slate-300">{rm(item.total_deductions)}</td><td className="py-3 text-right font-black text-white">{rm(item.net_pay)}</td>
+          return <tr key={item.id}><td className="py-3"><div className="font-bold text-white">{person.nickname || person.full_name || '—'}</div>{item.inputs?.adjustments?.catatan && <div className="text-xs text-slate-500">{item.inputs.adjustments.catatan}</div>}{item.attendance_summary?.absence?.days > 0 && <div className="text-xs text-slate-400">Unpaid absence: {item.attendance_summary.absence.days} day(s)</div>}{Number(item.result?.pendapatan?.tolak_gantung || 0) > 0 && <div className="text-xs text-slate-400">Suspension (s14): −{rm(item.result.pendapatan.tolak_gantung)}</div>}{Number(item.result?.pendapatan?.pulangan_gantung || 0) > 0 && <div className="text-xs text-lime">Wages restored (s14(2)): +{rm(item.result.pendapatan.pulangan_gantung)}</div>}{(item.attendance_summary?.absence?.awol || []).map((a) => <div key={a.from} className="text-xs font-bold text-red-300">{a.warning}</div>)}{item.attendance_summary?.holiday_forfeit?.flags?.length > 0 && <div className="text-xs text-ember">Possible holiday pay forfeit (s60D(2)): {item.attendance_summary.holiday_forfeit.flags.length} holiday(s){Number(item.result?.pendapatan?.hari_cuti_umum_hilang || 0) > 0 ? `, ${Number(item.result.pendapatan.hari_cuti_umum_hilang)} forfeited` : ', paid'}</div>}</td><td className="py-3 text-slate-300">{item.attendance_summary?.days_worked ?? 0}</td><td className="py-3 text-slate-300">{rm(ot)}</td><td className="py-3 text-slate-400">{Number(item.meal_benefit) > 0 ? rm(item.meal_benefit) : '—'}</td><td className="py-3 text-right text-white">{rm(item.gross_pay)}</td><td className="py-3 text-right text-slate-300">{rm(item.total_deductions)}</td><td className="py-3 text-right font-black text-white">{rm(item.net_pay)}</td>
             <td className="py-3">{item.blocked ? <Badge tone="red">Blocked</Badge> : realWarnings.length || item.attendance_summary?.problems?.length || item.attendance_summary?.absence?.awol?.length || item.attendance_summary?.holiday_forfeit?.flags?.length ? <Badge tone="amber">Check</Badge> : <Badge tone="green">OK</Badge>}</td>
             <td className="py-3 text-right"><Button variant="secondary" className="min-h-9" onClick={() => setEditing(item)}><Pencil size={14} /> {locked ? 'View' : 'Review'}</Button></td></tr>
         })}</tbody></table>
@@ -439,6 +495,6 @@ export default function PayrollRuns({ staff, profiles }) {
       <div className="mt-5 flex flex-wrap gap-2">{Object.entries(REPORTS).map(([key, report]) => <Button key={key} variant="secondary" onClick={() => downloadCsv(`${selected.period.slice(0, 7)}-${key}${locked ? '' : '-DRAFT'}.csv`, report.build(items, people, profiles))}><Download size={15} /> {report.label}</Button>)}</div>
     </Card>}
 
-    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} currentAbsence={context.absence?.[editing.staff_id]} currentForfeit={context.forfeit?.[editing.staff_id]} dataLoaded={context.loaded} company={company} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
+    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} currentAbsence={context.absence?.[editing.staff_id]} currentForfeit={context.forfeit?.[editing.staff_id]} currentSuspension={context.suspension?.[editing.staff_id]} currentRestore={context.restore?.[editing.staff_id]} dataLoaded={context.loaded} company={company} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
   </div>
 }

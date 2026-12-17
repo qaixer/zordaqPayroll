@@ -7,6 +7,7 @@ import {
 } from '../lib/hr/discipline.js'
 import { Badge, Button, Card, Empty, Field, Input, Select } from './ui'
 import { DocumentList } from './HrDocuments'
+import { CaseLetters } from './HrLetters'
 import { LEVEL_TONE, explainHr, fmt, fmtTime, levelLabel, name, today } from './hrCommon'
 
 const TYPE_TONE = { minor: 'blue', gross: 'red', performance: 'amber', awol: 'red' }
@@ -21,7 +22,7 @@ const STEP_HINT = {
   di_hearing: 'Panel must be independent: not the complainant or the investigator.',
   contact_attempt: 'Record each call, WhatsApp, letter (registered post AR to last address) and emergency contact.',
   pip_start: 'Set clear targets and support. Typical period 30–90 days.',
-  wages_restored: 'Inquiry found no misconduct: pay back the wages withheld during suspension and note how (e.g. next payroll run).',
+  wages_restored: 'Inquiry found no misconduct. Once saved, inquiry suspension days not yet paid are no longer deducted, and the next draft payroll run offers to pay back what finalised payslips already deducted (tick it in Review).',
 }
 
 const blankStep = (type = 'note') => ({ event_type: type, event_date: today(), details: '', due_date: '', warning_level: '', suspension_kind: 'inquiry', suspension_start: '', suspension_end: '', pay_percent: '50', di_panel: '', di_result: '' })
@@ -73,7 +74,7 @@ function AbsenceEvidence({ caseRow }) {
   return <div className="mt-3 rounded-2xl bg-white/[.03] p-3 text-xs text-slate-400">Workshop ABSENT records near {fmt(caseRow.incident_date)}: {dates.length ? dates.map(fmt).join(', ') : 'none'}. s15(2) applies to absence of more than 2 consecutive working days without leave or a reasonable excuse.</div>
 }
 
-function CasePanel({ caseRow, person, events, documents, allCases, onChanged, onClose }) {
+function CasePanel({ caseRow, person, profile, events, documents, allCases, onChanged, onClose }) {
   const [mode, setMode] = useState(null) // 'step' | 'close'
   const [step, setStep] = useState(blankStep())
   const [close, setClose] = useState({ outcome: '', outcome_date: today(), outcome_reason: '', monitoring_until: '' })
@@ -181,13 +182,17 @@ function CasePanel({ caseRow, person, events, documents, allCases, onChanged, on
       <div className="mt-1 text-xs text-slate-500">Recorded {fmtTime(e.created_at)}{e.voided_at ? ` · voided ${fmtTime(e.voided_at)}: ${e.void_reason}` : ''}</div>
     </li>)}</ol>}
 
+    <h3 className="mt-6 text-sm font-bold uppercase tracking-wide text-slate-500">Letters</h3>
+    <p className="mt-1 text-xs text-slate-500">Generated from the case record and the templates (BM / EN). Printed, signed by hand, then the signed copy is uploaded below. A termination letter is only offered for a case closed with a termination outcome.</p>
+    <div className="mt-3"><CaseLetters caseRow={caseRow} person={person} profile={profile} events={events} allCases={allCases} /></div>
+
     <h3 className="mt-6 text-sm font-bold uppercase tracking-wide text-slate-500">Case documents</h3>
     <p className="mt-1 text-xs text-slate-500">Upload signed letters, replies, statements and inquiry notes. Case documents cannot be archived.</p>
     <div className="mt-3"><DocumentList staffId={caseRow.staff_id} caseId={caseRow.id} defaultCategory={caseRow.case_type === 'performance' ? 'other' : 'show_cause'} documents={documents} onChanged={onChanged} /></div>
   </Card>
 }
 
-export default function HrDiscipline({ staff }) {
+export default function HrDiscipline({ staff, profiles = {} }) {
   const [cases, setCases] = useState([])
   const [events, setEvents] = useState([])
   const [documents, setDocuments] = useState([])
@@ -243,7 +248,7 @@ export default function HrDiscipline({ staff }) {
       </button>)}</div>}
     </Card>
 
-    {selectedCase && <CasePanel key={selectedCase.id} caseRow={selectedCase} person={personById[selectedCase.staff_id]} events={events.filter((e) => e.case_id === selectedCase.id)} documents={documents} allCases={cases} onChanged={load} onClose={() => setSelected(null)} />}
+    {selectedCase && <CasePanel key={selectedCase.id} caseRow={selectedCase} person={personById[selectedCase.staff_id]} profile={profiles[selectedCase.staff_id]} events={events.filter((e) => e.case_id === selectedCase.id)} documents={documents} allCases={cases} onChanged={load} onClose={() => setSelected(null)} />}
 
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><Gavel size={18} className="text-electric" /><h2 className="text-xl font-black text-white">Disciplinary cases</h2></div>

@@ -6,6 +6,7 @@ import {
   hrReminders, joinedDateMismatch, renewalChain, validateContract,
 } from '../lib/hr/contracts.js'
 import { Badge, Button, Card, Empty, Field, Input, Select } from './ui'
+import { ContractLetters } from './HrLetters'
 
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur' }).format(new Date())
 const fmt = (date) => (date ? new Date(`${date}T00:00:00Z`).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—')
@@ -23,7 +24,7 @@ function explain(error) {
   if (text.includes('HR_CONTRACT_NO_END')) return 'An open-ended contract cannot be renewed.'
   if (text.includes('HR_ADMIN_ONLY')) return 'Admin only.'
   if (text.includes('HR_CONTRACT_LOCKED')) return 'Staff and renewal link cannot be changed.'
-  if (error?.code === '23503' || text.includes('foreign key')) return 'This contract is linked to a renewal, so it cannot be deleted.'
+  if (error?.code === '23503' || text.includes('foreign key')) return 'This contract is linked to a renewal or a saved letter, so it cannot be deleted. Use Edit to correct it.'
   if (error?.code === '23514' || text.includes('check constraint')) return 'Some fields do not fit the contract type (e.g. fixed-term needs a reason and end date; probation is for permanent only).'
   return text
 }
@@ -213,6 +214,10 @@ function StaffPanel({ person, employee, contracts, allContracts, filings, onChan
         {c.notes && <div className="whitespace-pre-line">Notes: {c.notes}</div>}
       </div>
     </div>)}</div>}
+
+    <h3 className="mt-6 text-sm font-bold uppercase tracking-wide text-slate-500">Contract letters</h3>
+    <p className="mt-1 text-xs text-slate-500">Offer letter, renewal, contract ending, confirmation and intern training agreement, generated from the contract record and the templates (BM / EN). Printed, signed by hand, then the signed copy is uploaded under Documents.</p>
+    <div className="mt-3"><ContractLetters person={person} profile={employee} contracts={contracts} allContracts={allContracts} /></div>
 
     <h3 className="mt-6 text-sm font-bold uppercase tracking-wide text-slate-500">LHDN filings</h3>
     {staffFilings.length === 0 ? <div className="mt-2 text-sm text-slate-400">None recorded.</div> : <div className="mt-2 grid gap-1 text-sm text-slate-300">{staffFilings.map((f) => <div key={f.id}>{f.form} · filed {fmt(f.filed_on)}{f.reference ? ` · ref ${f.reference}` : ''}</div>)}</div>}

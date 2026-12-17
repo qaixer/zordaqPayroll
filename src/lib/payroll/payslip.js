@@ -42,12 +42,14 @@ export function payslipHtml({ item, person, profile, period, payDate, company })
     ['Less: unpaid leave (UPL)', p.tolak_upl ? -p.tolak_upl : 0],
     [absenceLabel, p.tolak_absent ? -p.tolak_absent : 0],
     [forfeitLabel, p.tolak_cuti_umum_hilang ? -p.tolak_cuti_umum_hilang : 0],
+    ...(p.tolak_gantung_butiran || []).map((g) => [`Less: suspension – s14 (${Number(g.hari)} day(s) at ${Number(g.peratus_bayar)}% pay)`, -g.jumlah]),
     ['Less: days not employed', p.tolak_masuk_keluar ? -p.tolak_masuk_keluar : 0],
     ['Fixed allowance', p.elaun_tetap],
     ['Bonus / other allowance', p.elaun_lain_atau_bonus],
     ['Overtime (normal days)', p.ot_hari_biasa],
     ['Rest day / public holiday pay', p.ot_hari_rehat_dan_cuti_umum],
     ['Annual leave encashment', p.encashment_cuti_tahunan],
+    ['Wages restored – s14(2) (withheld during inquiry suspension)', p.pulangan_gantung],
   ].filter(([, v]) => Number(v || 0) !== 0)
   const deductions = [
     ['EPF (KWSP)', d.kwsp],

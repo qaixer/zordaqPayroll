@@ -199,8 +199,8 @@ export const activeWarnings = (cases = [], staffId, today) =>
   cases.filter((c) => c.staff_id === staffId && c.status === 'closed' && WARNING_OUTCOMES.includes(c.outcome) && (!c.monitoring_until || c.monitoring_until >= today))
 
 /**
- * Suspension days that fall inside `month` ('YYYY-MM'), per entry, clipped to the month.
- * Used by payroll runs to warn: the engine does not deduct suspension yet (HR phase 3).
+ * Suspension days that fall inside `month` ('YYYY-MM'), per entry, clipped to the month (calendar days, no checks).
+ * The payroll engine deducts suspension through `summarizeSuspensions` in src/lib/payroll/month.js (HR phase 3).
  */
 export function suspensionsInMonth(events = [], month) {
   const [y, m] = month.split('-').map(Number)

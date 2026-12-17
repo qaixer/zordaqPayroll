@@ -18,6 +18,8 @@ export function explainHr(error) {
     ['HR_EVENT_APPEND_ONLY', 'Timeline entries cannot be edited or deleted. Void the wrong entry and add a new one.'],
     ['HR_SUSPENSION_LIMIT', 'Suspension of this kind cannot exceed 14 days in one case (s14).'],
     ['HR_SUSPENSION_PERFORMANCE', 'Suspension is for misconduct, not poor performance.'],
+    ['HR_LETTER_RECORD', text.split('HR_LETTER_RECORD: ')[1]?.split('\n')[0]],
+    ['HR_LETTER_APPEND_ONLY', 'Letters cannot be edited or deleted. Void the wrong letter and generate a new one.'],
     ['HR_DOC_NO_DELETE', 'Documents cannot be deleted. Archive it instead.'],
     ['HR_DOC_CASE_LOCKED', 'A document attached to a disciplinary case cannot be archived or detached.'],
     ['HR_DOC_CASE_STAFF', 'That case belongs to another staff member.'],
