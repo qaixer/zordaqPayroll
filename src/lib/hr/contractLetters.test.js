@@ -87,6 +87,14 @@ test('offer letter duties: optional Appendix A after the acceptance, clause numb
   assert.ok(en.body.includes('APPENDIX A: SCOPE OF DUTIES (MEKANIK)\n\nThe main duties of this position include:\n\n1. Periodic servicing\n2. Other reasonable duties'))
 })
 
+test('duty group headings: a line ending with ":" is not numbered, numbering runs on', () => {
+  const c = con({ probation_end: null })
+  const choice = contractLetterChoices(c).find((x) => x.type === 'offer')
+  const base = { job_title: 'Mekanik', notice: '4 minggu', accept_by: '2026-12-31' }
+  const r = render(choice, c, { fields: { ...base, duties: 'Servis:\nServis berkala\nTukar minyak\nDiagnostik:\nBaca DTC' } })
+  assert.ok(r.body.includes('Tugas utama jawatan ini termasuk:\n\nServis:\n1. Servis berkala\n2. Tukar minyak\n\nDiagnostik:\n3. Baca DTC\n4. Tugas lain yang munasabah'))
+})
+
 test('job template fills job title and duties in the letter language', () => {
   const t = { title_ms: 'Mekanik', title_en: 'Mechanic', duties_ms: 'Servis berkala\nBaiki enjin', duties_en: 'Periodic servicing' }
   assert.deepEqual(templateValues(t, 'ms'), { job_title: 'Mekanik', duties: 'Servis berkala\nBaiki enjin' })
