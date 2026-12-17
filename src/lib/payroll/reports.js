@@ -25,10 +25,10 @@ export const REPORTS = {
   summary: {
     label: 'Payroll summary',
     build(items, people, profiles) {
-      const headers = ['No', 'Name', 'Employee no', 'Basic', 'UPL deduction', 'Allowance', 'Bonus/other', 'OT normal', 'Rest day/PH pay', 'Gross', 'EPF (employee)', 'SOCSO (employee)', 'EIS (employee)', 'PCB', 'Other deductions', 'Total deductions', 'Net pay', 'EPF (employer)', 'SOCSO (employer)', 'EIS (employer)']
+      const headers = ['No', 'Name', 'Employee no', 'Basic', 'UPL deduction', 'Absence deduction', 'Allowance', 'Bonus/other', 'OT normal', 'Rest day/PH pay', 'Gross', 'EPF (employee)', 'SOCSO (employee)', 'EIS (employee)', 'PCB', 'Other deductions', 'Total deductions', 'Net pay', 'EPF (employer)', 'SOCSO (employer)', 'EIS (employer)']
       const rows = lines(items, people, profiles).map(({ item, person, profile }, i) => {
         const r = item.result || {}; const p = r.pendapatan || {}; const d = r.potongan_pekerja || {}; const m = r.caruman_majikan || {}
-        return [i + 1, person.full_name, profile.employee_no, n2(p.gaji_pokok), n2(p.tolak_upl), n2(p.elaun_tetap), n2(p.elaun_lain_atau_bonus), n2(p.ot_hari_biasa), n2(p.ot_hari_rehat_dan_cuti_umum), n2(p.gaji_kasar), n2(d.kwsp), n2(d.perkeso), n2(d.sip), n2(d.pcb), n2(d.lain_lain), n2(d.jumlah), n2(r.gaji_bersih), n2(m.kwsp), n2(m.perkeso), n2(m.sip)]
+        return [i + 1, person.full_name, profile.employee_no, n2(p.gaji_pokok), n2(p.tolak_upl), n2(p.tolak_absent), n2(p.elaun_tetap), n2(p.elaun_lain_atau_bonus), n2(p.ot_hari_biasa), n2(p.ot_hari_rehat_dan_cuti_umum), n2(p.gaji_kasar), n2(d.kwsp), n2(d.perkeso), n2(d.sip), n2(d.pcb), n2(d.lain_lain), n2(d.jumlah), n2(r.gaji_bersih), n2(m.kwsp), n2(m.perkeso), n2(m.sip)]
       })
       return toCsv(headers, rows)
     },

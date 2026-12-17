@@ -18,6 +18,7 @@ function companyHeader(companyInput) {
   return `<div class="co">${escapeHtml(name)}</div>${lines.map((l) => `<div class="muted small">${l}</div>`).join('')}`
 }
 
+const shortDay = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 const dayLabel = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 function previousPeriod(period) {
   const d = new Date(`${period}T00:00:00Z`)
@@ -30,9 +31,12 @@ export function payslipHtml({ item, person, profile, period, payDate, company })
   const p = r.pendapatan || {}
   const d = r.potongan_pekerja || {}
   const m = r.caruman_majikan || {}
+  const absence = item.attendance_summary?.absence
+  const absenceLabel = absence?.days ? `Less: unpaid absence (${absence.days} day(s): ${absence.dates.map(shortDay).join(', ')})` : 'Less: unpaid absence'
   const earnings = [
     ['Basic salary', p.gaji_pokok],
     ['Less: unpaid leave (UPL)', p.tolak_upl ? -p.tolak_upl : 0],
+    [absenceLabel, p.tolak_absent ? -p.tolak_absent : 0],
     ['Less: days not employed', p.tolak_masuk_keluar ? -p.tolak_masuk_keluar : 0],
     ['Fixed allowance', p.elaun_tetap],
     ['Bonus / other allowance', p.elaun_lain_atau_bonus],
@@ -58,7 +62,7 @@ export function payslipHtml({ item, person, profile, period, payDate, company })
       <tr><th>IC / passport</th><td>${escapeHtml(mask(profile.ic_no))}</td><th>EPF no.</th><td>${escapeHtml(profile.epf_no || '—')}</td></tr>
       <tr><th>SOCSO no.</th><td>${escapeHtml(mask(profile.socso_no))}</td><th>Income tax no.</th><td>${escapeHtml(profile.tax_no || '—')}</td></tr>
       <tr><th>Bank</th><td>${escapeHtml(profile.bank_name || '—')} ${escapeHtml(mask(profile.bank_account_no))}</td><th>Days worked</th><td>${escapeHtml(summary.days_worked ?? '—')}</td></tr>
-      <tr><th>Basic salary for</th><td>${escapeHtml(periodLabel(period))}</td><th>OT / UPL period</th><td>${escapeHtml(periodLabel(previousPeriod(period)))}</td></tr></table>
+      <tr><th>Basic salary for</th><td>${escapeHtml(periodLabel(period))}</td><th>OT / UPL / absence period</th><td>${escapeHtml(periodLabel(previousPeriod(period)))}</td></tr></table>
     <div class="cols"><table class="list"><thead><tr><th>Earnings</th><th class="num">Amount</th></tr></thead><tbody>${earnings.map(row).join('')}</tbody><tfoot><tr><td>Gross pay</td><td class="num">${rm(p.gaji_kasar)}</td></tr></tfoot></table>
       <table class="list"><thead><tr><th>Deductions</th><th class="num">Amount</th></tr></thead><tbody>${deductions.map(row).join('') || '<tr><td colspan="2" class="muted">None</td></tr>'}</tbody><tfoot><tr><td>Total deductions</td><td class="num">${rm(d.jumlah)}</td></tr></tfoot></table></div>
     <div class="net"><span>NET PAY</span><b>${rm(r.gaji_bersih)}</b></div>

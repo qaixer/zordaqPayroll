@@ -18,7 +18,7 @@ Boleh ubah:
 - Function/trigger `payroll_*` (`payroll_employees_touch`, `payroll_lock_finalised_run`)
 
 BACA SAHAJA (milik workshop, jangan tulis atau ubah schema):
-- `attendance` (staff_id, type `in`/`out`, timestamp), `leave_requests` (UPL `Approved`), `leave_balances`, `profiles`
+- `attendance` (staff_id, type `in`/`out`, timestamp), `leave_requests` (semua jenis `Approved`; UPL dipotong), `leave_balances`, `profiles`, `attendance_absences` (staff_id, absence_date, `status = 'absent'` sahaja)
 
 Jika pengiraan gaji perlukan kolum/data baru dari attendance atau leave → **berhenti dan beritahu Paan**. Perubahan itu dibuat dalam repo workshop (`D:\My Apps\ZordaqJB`).
 
@@ -42,7 +42,13 @@ Kebergantungan dua hala (workshop guna table payroll):
 
 **Bulan gaji**
 - Gaji dibayar pada **28hb** bulan gaji (`payroll_runs.pay_date`, boleh ubah per run jika 28hb jatuh hari rehat/cuti umum).
-- Gaji pokok & pro-rata (staff baru masuk / berhenti) ikut bulan gaji. **OT, hari rehat, cuti umum dan UPL diambil dari bulan sebelumnya** (`previousMonth`). Potongan UPL guna kadar harian bulan UPL itu diambil.
+- Gaji pokok & pro-rata (staff baru masuk / berhenti) ikut bulan gaji. **OT, hari rehat, cuti umum, UPL dan ABSENT diambil dari bulan sebelumnya** (`previousMonth`). Potongan UPL guna kadar harian bulan UPL itu diambil.
+
+**ABSENT (tidak hadir tanpa kebenaran, s18A)** (`summarizeAbsences` dalam `month.js`)
+- Gaji tidak diperoleh, BUKAN potongan s24, tiada denda. Formula sama dengan UPL: gaji pokok ÷ hari kalendar bulan ABSENT × hari. Diambil dari bulan sebelumnya (`previousMonth`). Input enjin `hari_absent`, output `tolak_absent` (baris berasingan dari UPL). Kesan KWSP/PERKESO/SIP/PCB sama seperti UPL.
+- Tidak dipotong (masuk `problems`): tarikh ada clock-in, cuti Approved (UPL = kira sekali sebagai UPL; MC/AL bergaji), Ahad/cuti umum, luar `date_joined..date_left`.
+- Lebih 2 hari bekerja berturut-turut → amaran "Check AWOL process (s15(2))" sahaja.
+- ABSENT berubah selepas run finalise → nota sahaja, pelarasan dalam run bulan berikutnya. Jangan bypass kunci.
 
 **Caruman & cukai**
 - PCB ikut *Spesifikasi Kaedah Pengiraan Berkomputer PCB 2026* LHDN (`pcb_lhdn.js`), dengan ΣY/ΣK/X terkumpul dari run **finalised** sahaja dalam tahun yang sama. Jadi run mesti difinalise ikut turutan bulan.
