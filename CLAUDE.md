@@ -79,7 +79,7 @@ Kebergantungan dua hala (workshop guna table payroll):
 - Perubahan kod & database dibuat dari PC Paan guna Claude Code supaya live & local selari.
 - Sebelum ubah database, semak schema **live** di Supabase (`uazvibzsttcazxdbzlwr`). Jangan agak.
 - Perubahan schema → buat sebagai migration dalam `supabase/migrations/`. Semak dulu migration sedia ada sebelum tambah.
-- **Jangan guna `supabase db push` / `migration up` / `migration repair`.** Rekod migration di live (`supabase_migrations`) tak sepadan dengan nama fail repo (versi live = masa apply, fail lama tiada timestamp, migration 16–17 Dis tiada rekod). Push akan gagal atau (selepas `repair`) cuba jalankan semula migration yang dah ada di live, contoh `ot_by_working_hours`, `meal_benefit`, `payroll_meal_ledger`. Apply migration secara manual satu-satu (SQL Editor / MCP `apply_migration`) selepas Paan setuju.
+- **Jangan guna `supabase db push` / `migration up` / `migration repair`.** Rekod migration di live (`supabase_migrations`) tak sepadan dengan nama fail repo (versi live = masa apply; 3 fail di sini, `ot_by_working_hours`, `meal_benefit`, `payroll_meal_ledger`, tiada versi sepadan di live walaupun SQL-nya dah di-apply). Push akan gagal atau (selepas `repair`) cuba jalankan semula ketiga-tiganya. Apply migration secara manual satu-satu (SQL Editor / MCP `apply_migration`) selepas Paan setuju.
 - Semua table baru wajib prefix `payroll_`, RLS enabled dengan `public.is_admin()`, dan `revoke all ... from anon`.
 - Bila tambah/ubah table atau function → kemas kini `SYSTEM_MAP.md` (dan ingatkan Paan salin ke repo workshop).
 - Bahasa UI: label app payroll sekarang dalam Bahasa Inggeris, manakala nama dalam enjin dalam Bahasa Melayu. Jangan tukar bahasa UI tanpa arahan Paan.
