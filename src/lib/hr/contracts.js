@@ -64,12 +64,13 @@ export function chainRisk(contract, all) {
   return { renewals, since: chain[0].start_date, longChain: Boolean(longChain) }
 }
 
-// True when the first contract of a chain starts on a different day from
-// payroll_employees.date_joined. Shown as a warning only; HR never writes date_joined.
+// True when the first employment contract (not intern) of a chain starts on a different day from
+// payroll_employees.date_joined. Intern time does not count: date_joined = start of real employment.
+// Shown as a warning only; HR never writes date_joined.
 export function joinedDateMismatch(contract, all, dateJoined) {
-  if (!dateJoined || contract.previous_contract_id) return false
-  const first = renewalChain(contract, all)[0]
-  return first.id === contract.id && contract.start_date !== dateJoined
+  if (!dateJoined || contract.contract_type === 'intern') return false
+  const first = renewalChain(contract, all).find((c) => c.contract_type !== 'intern')
+  return first?.id === contract.id && contract.start_date !== dateJoined
 }
 
 const reminder = (staffId, kind, level, dueDate, text, contractId = null) => ({ staffId, kind, level, dueDate, text, contractId })

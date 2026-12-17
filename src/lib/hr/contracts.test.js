@@ -45,6 +45,10 @@ test('date_joined mismatch only on the first contract of a chain', () => {
   assert.equal(joinedDateMismatch(all[1], all, '2026-01-01'), false)
   assert.equal(joinedDateMismatch(all[0], all, '2026-01-02'), false)
   assert.equal(joinedDateMismatch(all[0], all, null), false)
+  const intern = [c({ id: 'i', contract_type: 'intern', start_date: '2026-01-01', end_date: '2026-03-31', status: 'renewed' }), c({ id: 'p', contract_type: 'permanent', start_date: '2026-04-01', end_date: null, previous_contract_id: 'i' })]
+  assert.equal(joinedDateMismatch(intern[0], intern, '2026-04-01'), false)
+  assert.equal(joinedDateMismatch(intern[1], intern, '2026-04-01'), false)
+  assert.equal(joinedDateMismatch(intern[1], intern, '2026-01-01'), true)
 })
 
 test('contract ending: nothing at 61 days, soon at 60, overdue at 30 and after the end', () => {

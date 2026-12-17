@@ -139,9 +139,13 @@ begin
     if new.staff_id is distinct from old.staff_id or new.previous_contract_id is distinct from old.previous_contract_id then
       raise exception 'HR_CONTRACT_LOCKED: staff and renewal chain cannot be changed';
     end if;
-    if old.renewal_decision is not null and new.renewal_decision is distinct from old.renewal_decision
-       and new.renewal_decision is not null then
-      raise exception 'HR_DECISION_LOCKED: the renewal decision is already recorded';
+    -- Once recorded, the decision, its reason and who/when are fixed (clearing it is refused too).
+    if old.renewal_decision is not null then
+      if new.renewal_decision is distinct from old.renewal_decision or new.decision_reason is distinct from old.decision_reason then
+        raise exception 'HR_DECISION_LOCKED: the renewal decision is already recorded';
+      end if;
+      new.decided_by := old.decided_by;
+      new.decided_at := old.decided_at;
     end if;
   end if;
 
