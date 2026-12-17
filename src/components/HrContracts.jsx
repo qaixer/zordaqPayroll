@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, BellRing, Briefcase, FileCheck2, Plus, RefreshCw, X } from 'lucide-react'
+import { AlertTriangle, BellRing, Briefcase, FileCheck2, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import {
   CONTRACT_TYPE_LABEL, DECISION_LABEL, STATUS_LABEL, addDays, chainRisk, contractsByStaff, currentContract, daysBetween,
@@ -22,10 +22,17 @@ function explain(error) {
   if (text.includes('HR_CONTRACT_NOT_ACTIVE')) return 'Only an active contract can be renewed.'
   if (text.includes('HR_CONTRACT_NO_END')) return 'An open-ended contract cannot be renewed.'
   if (text.includes('HR_ADMIN_ONLY')) return 'Admin only.'
+  if (text.includes('HR_CONTRACT_LOCKED')) return 'Staff and renewal link cannot be changed.'
+  if (error?.code === '23503' || text.includes('foreign key')) return 'This contract is linked to a renewal, so it cannot be deleted.'
+  if (error?.code === '23514' || text.includes('check constraint')) return 'Some fields do not fit the contract type (e.g. fixed-term needs a reason and end date; probation is for permanent only).'
   return text
 }
 
 const blankContract = (start = '') => ({ contract_type: 'permanent', start_date: start, end_date: '', fixed_term_reason: '', probation_end: '', notice_days: '', monthly_pay: '', notes: '' })
+const fromContractRow = (c) => ({
+  contract_type: c.contract_type, start_date: c.start_date || '', end_date: c.end_date || '', fixed_term_reason: c.fixed_term_reason || '',
+  probation_end: c.probation_end || '', notice_days: c.notice_days ?? '', monthly_pay: c.monthly_pay ?? '', notes: c.notes || '',
+})
 const toContractRow = (form) => ({
   contract_type: form.contract_type,
   start_date: form.start_date,
@@ -37,12 +44,12 @@ const toContractRow = (form) => ({
   notes: form.notes?.trim() || null,
 })
 
-function ContractFields({ form, setForm, lockStart = false }) {
+function ContractFields({ form, setForm, lockStart = false, lockEnd = false, lockType = false }) {
   const update = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))
   return <div className="grid gap-4 sm:grid-cols-3">
-    <Field label="Contract type"><Select value={form.contract_type} onChange={update('contract_type')}>{Object.entries(CONTRACT_TYPE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select></Field>
-    <Field label="Start date" hint={lockStart ? 'Day after the current contract ends (no gap).' : undefined}><Input type="date" value={form.start_date} onChange={update('start_date')} disabled={lockStart} /></Field>
-    <Field label={form.contract_type === 'permanent' ? 'End date (optional)' : 'End date'}><Input type="date" value={form.end_date} onChange={update('end_date')} /></Field>
+    <Field label="Contract type"><Select value={form.contract_type} onChange={update('contract_type')} disabled={lockType}>{Object.entries(CONTRACT_TYPE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select></Field>
+    <Field label="Start date" hint={lockStart ? 'Day after the previous contract ends (no gap).' : undefined}><Input type="date" value={form.start_date} onChange={update('start_date')} disabled={lockStart} /></Field>
+    <Field label={form.contract_type === 'permanent' ? 'End date (optional)' : 'End date'}><Input type="date" value={form.end_date} onChange={update('end_date')} disabled={lockEnd} /></Field>
     {form.contract_type === 'fixed_term' && <div className="sm:col-span-3"><Field label="Why is this job fixed-term?" hint="e.g. covering maternity leave, seasonal work before Raya, a set project. If the real reason is 'try first', use a permanent contract with probation."><Input value={form.fixed_term_reason} onChange={update('fixed_term_reason')} maxLength={500} /></Field></div>}
     {form.contract_type === 'permanent' && <Field label="Probation ends (optional)"><Input type="date" value={form.probation_end} onChange={update('probation_end')} /></Field>}
     <Field label={form.contract_type === 'intern' ? 'Monthly allowance (RM)' : 'Monthly basic on contract (RM)'} hint="Record only. Payroll uses Salary profiles."><Input inputMode="decimal" value={form.monthly_pay} onChange={update('monthly_pay')} placeholder="1700.00" /></Field>
@@ -52,7 +59,8 @@ function ContractFields({ form, setForm, lockStart = false }) {
 }
 
 function StaffPanel({ person, employee, contracts, allContracts, filings, onChanged, onClose }) {
-  const [mode, setMode] = useState(null) // 'add' | 'renew' | 'not_renew' | 'end' | 'probation' | 'filing'
+  const [mode, setMode] = useState(null) // 'add' | 'edit' | 'renew' | 'not_renew' | 'end' | 'probation' | 'filing'
+  const [editing, setEditing] = useState(null)
   const [form, setForm] = useState(blankContract())
   const [extra, setExtra] = useState({ reason: '', date: today(), status: 'ended', form: 'CP22', reference: '' })
   const [error, setError] = useState('')
@@ -70,6 +78,19 @@ function StaffPanel({ person, employee, contracts, allContracts, filings, onChan
     setExtra({ reason: '', date: next === 'end' ? (active?.end_date && active.end_date < now ? active.end_date : now) : now, status: 'ended', form: 'CP22', reference: '' })
   }
 
+  const renewalOf = (c) => allContracts.find((x) => x.previous_contract_id === c.id)
+
+  function openEdit(c) {
+    setError(''); setEditing(c); setForm(fromContractRow(c)); setMode('edit')
+  }
+
+  async function removeContract(c) {
+    if (c.previous_contract_id || renewalOf(c)) { setError('This contract is part of a renewal chain, so it cannot be deleted. Use Edit to correct it.'); return }
+    if (!window.confirm(`Delete ${CONTRACT_TYPE_LABEL[c.contract_type].toLowerCase()} contract for ${name(person)} from ${fmt(c.start_date)}? Use this only for a contract entered by mistake. The delete is kept in the HR audit log.`)) return
+    setMode(null)
+    run(() => supabase.from('payroll_hr_contracts').delete().eq('id', c.id))
+  }
+
   async function run(action) {
     setBusy(true); setError('')
     const { error: actionError } = await action()
@@ -83,6 +104,15 @@ function StaffPanel({ person, employee, contracts, allContracts, filings, onChan
     const problems = validateContract(form)
     if (problems.length) { setError(problems.join(' ')); return }
     run(() => supabase.from('payroll_hr_contracts').insert({ staff_id: person.id, status: 'active', ...toContractRow(form) }))
+  }
+  function submitEdit(event) {
+    event.preventDefault()
+    const problems = validateContract(form)
+    if (problems.length) { setError(problems.join(' ')); return }
+    const row = toContractRow(form)
+    if (editing.previous_contract_id) delete row.start_date
+    if (renewalOf(editing)) { delete row.end_date; delete row.contract_type }
+    run(() => supabase.from('payroll_hr_contracts').update(row).eq('id', editing.id))
   }
   function submitRenew(event) {
     event.preventDefault()
@@ -140,8 +170,13 @@ function StaffPanel({ person, employee, contracts, allContracts, filings, onChan
       <Button variant="secondary" onClick={() => open('filing')}><FileCheck2 size={16} /> Record CP22 / CP22A</Button>
     </div>
 
-    {mode && <form className="mt-5 grid gap-4 rounded-2xl border border-white/10 bg-white/[.03] p-4" onSubmit={{ add: submitAdd, renew: submitRenew, not_renew: submitNotRenew, end: submitEnd, probation: submitProbation, filing: submitFiling }[mode]}>
+    {!mode && error && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
+    {mode && <form className="mt-5 grid gap-4 rounded-2xl border border-white/10 bg-white/[.03] p-4" onSubmit={{ add: submitAdd, edit: submitEdit, renew: submitRenew, not_renew: submitNotRenew, end: submitEnd, probation: submitProbation, filing: submitFiling }[mode]}>
       {mode === 'add' && <ContractFields form={form} setForm={setForm} />}
+      {mode === 'edit' && editing && <>
+        <div className="text-sm text-slate-300">Correcting the {CONTRACT_TYPE_LABEL[editing.contract_type].toLowerCase()} contract from {fmt(editing.start_date)}. Every change is kept in the HR audit log.{editing.previous_contract_id ? ' Start date is fixed because it follows the previous contract.' : ''}{renewalOf(editing) ? ' Type and end date are fixed because a renewal follows this contract.' : ''}</div>
+        <ContractFields form={form} setForm={setForm} lockStart={!!editing.previous_contract_id} lockEnd={!!renewalOf(editing)} lockType={!!renewalOf(editing)} />
+      </>}
       {mode === 'renew' && <>
         <div className="text-sm text-slate-300">Renewing {CONTRACT_TYPE_LABEL[active.contract_type].toLowerCase()} contract ending {fmt(active.end_date)}. The new one starts the next day, so service stays continuous and Date joined is not changed. Sign the new letter before {fmt(active.end_date)}.</div>
         <ContractFields form={form} setForm={setForm} lockStart />
@@ -169,7 +204,7 @@ function StaffPanel({ person, employee, contracts, allContracts, filings, onChan
 
     <h3 className="mt-6 text-sm font-bold uppercase tracking-wide text-slate-500">Contracts</h3>
     {contracts.length === 0 ? <div className="mt-2 text-sm text-slate-400">No contract recorded yet.</div> : <div className="mt-2 grid gap-2">{contracts.map((c) => <div key={c.id} className={`rounded-2xl border p-3 text-sm ${c.id === current?.id ? 'border-electric/40 bg-electric/5' : 'border-white/10 bg-white/[.02]'}`}>
-      <div className="flex flex-wrap items-center gap-2"><Badge tone={STATUS_TONE[c.status]}>{STATUS_LABEL[c.status]}</Badge><span className="font-bold text-white">{CONTRACT_TYPE_LABEL[c.contract_type]}</span><span className="text-slate-400">{fmt(c.start_date)} – {c.end_date ? fmt(c.end_date) : 'no end date'}</span>{c.ended_on && <span className="text-slate-400">· last day {fmt(c.ended_on)}</span>}{c.previous_contract_id && <Badge>Renewal {renewalChain(c, allContracts).length - 1}</Badge>}</div>
+      <div className="flex flex-wrap items-center gap-2"><Badge tone={STATUS_TONE[c.status]}>{STATUS_LABEL[c.status]}</Badge><span className="font-bold text-white">{CONTRACT_TYPE_LABEL[c.contract_type]}</span><span className="text-slate-400">{fmt(c.start_date)} – {c.end_date ? fmt(c.end_date) : 'no end date'}</span>{c.ended_on && <span className="text-slate-400">· last day {fmt(c.ended_on)}</span>}{c.previous_contract_id && <Badge>Renewal {renewalChain(c, allContracts).length - 1}</Badge>}<span className="ml-auto flex gap-1"><button type="button" onClick={() => openEdit(c)} className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white" aria-label="Edit contract" title="Edit"><Pencil size={15} /></button>{!c.previous_contract_id && !renewalOf(c) && <button type="button" onClick={() => removeContract(c)} className="rounded-xl p-2 text-slate-400 hover:bg-red-400/20 hover:text-red-100" aria-label="Delete contract" title="Delete"><Trash2 size={15} /></button>}</span></div>
       <div className="mt-1 grid gap-0.5 text-xs text-slate-400">
         {c.fixed_term_reason && <div>Fixed-term reason: {c.fixed_term_reason}</div>}
         {c.probation_end && <div>Probation to {fmt(c.probation_end)}{c.probation_confirmed_on ? ` · confirmed ${fmt(c.probation_confirmed_on)}` : ''}</div>}
