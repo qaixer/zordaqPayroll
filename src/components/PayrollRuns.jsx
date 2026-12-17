@@ -46,14 +46,15 @@ function computeItem({ runId, person, profile, month, uplDays, absentDays = 0, s
  * ABSENT for a draft item, taken from the same live data as UPL so a date is never charged twice
  * (e.g. ABSENT resolved to UPL after the run was calculated). Returns the summary to store and the day count.
  */
-function liveAbsenceSummary(summary = {}, current) {
+function liveAbsenceSummary(stored, current) {
+  const summary = stored || {}
   if (!current) return { summary, absentDays: summary.absence?.days || 0 }
   const oldAbsenceProblems = new Set(summary.absence?.problems || [])
-  const problems = [...(summary.problems || []).filter((p) => !oldAbsenceProblems.has(p)), ...current.problems]
+  const problems = [...new Set([...(summary.problems || []).filter((p) => !oldAbsenceProblems.has(p)), ...current.problems])]
   return { summary: { ...summary, problems, absence: current }, absentDays: current.days }
 }
 
-function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, company, onClose, onSaved }) {
+function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, dataLoaded, company, onClose, onSaved }) {
   const locked = run.status === 'finalised'
   const [adj, setAdj] = useState(() => ({ ...item.inputs.adjustments, jam_normal_hari_rehat: (item.inputs.adjustments.jam_normal_hari_rehat || []).join(', ') }))
   const [error, setError] = useState('')
@@ -75,6 +76,7 @@ function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, compa
 
   async function save() {
     if (!preview) { setError('Fix the highlighted values first.'); return }
+    if (!dataLoaded) { setError('Attendance, leave and ABSENT data for this run did not load. Reload the page before saving.'); return }
     setBusy(true); setError('')
     const { data, error: saveError } = await supabase.from('payroll_items').update(preview.row).eq('id', item.id).select().single()
     setBusy(false)
@@ -105,7 +107,7 @@ function ItemEditor({ item, person, profile, run, uplDays, currentAbsence, compa
           {Number(item.meal_benefit) > 0 && <div className="rounded-2xl border border-white/10 p-3 text-sm text-slate-300"><div className="flex justify-between"><span>Lunch meal benefit (info only)</span><b className="text-white">{rm(item.meal_benefit)}</b></div>{preview && <div className="mt-1 flex justify-between text-xs text-slate-500"><span>Total package (gross + meal)</span><span>{rm(totalPackage({ gross_pay: preview.row.gross_pay, meal_benefit: item.meal_benefit }))}</span></div>}</div>}
           {error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
           <Button variant="secondary" disabled={!preview} onClick={() => { const r = printPayslips([{ item: preview.printRow || preview.row, person, profile }], run, company); if (r.error) setError(r.error) }}><Printer size={15} /> Print / save PDF{locked ? '' : ' (preview, not saved)'}</Button>
-          {!locked && <div className="flex gap-2"><Button variant="secondary" className="flex-1" onClick={onClose}>Cancel</Button><Button className="flex-1" disabled={busy || !preview} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button></div>}
+          {!locked && <div className="flex gap-2"><Button variant="secondary" className="flex-1" onClick={onClose}>Cancel</Button><Button className="flex-1" disabled={busy || !preview || !dataLoaded} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</Button></div>}
         </div>
       </div>
     </Card>
@@ -116,7 +118,7 @@ export default function PayrollRuns({ staff, profiles }) {
   const [runs, setRuns] = useState([])
   const [selectedId, setSelectedId] = useState(null)
   const [items, setItems] = useState([])
-  const [context, setContext] = useState({ upl: {}, holidays: [], absence: {} })
+  const [context, setContext] = useState({ upl: {}, holidays: [], absence: {}, loaded: false })
   const [month, setMonth] = useState(currentMonth())
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -168,13 +170,14 @@ export default function PayrollRuns({ staff, profiles }) {
     setItems(data || [])
     if (monthData.error) {
       // Never keep another run's attendance/leave/ABSENT data on screen.
-      setContext({ upl: {}, holidays: [], absence: {} })
+      setContext({ upl: {}, holidays: [], absence: {}, loaded: false })
       setError(`Could not load attendance/leave/ABSENT for ${monthLabel(`${varMonth}-01`)}: ${monthData.error.message}`)
       return
     }
     setError((prev) => (prev.startsWith('Could not load attendance/leave/ABSENT') ? '' : prev))
     const holidayDates = new Set(monthData.holidays.map((h) => h.holiday_date))
     setContext({
+      loaded: true,
       holidays: monthData.holidays,
       upl: Object.fromEntries(staff.map((p) => [p.id, countUplDays(monthData.leaves, p.id, varMonth)])),
       // Current ABSENT per staff, compared with what each payslip stored (changes after calculation / finalise).
@@ -253,6 +256,7 @@ export default function PayrollRuns({ staff, profiles }) {
   }
 
   async function finalise() {
+    if (!context.loaded) { setError('Attendance, leave and ABSENT data for this run did not load. Reload the page before finalising.'); return }
     const blocked = items.filter((i) => i.blocked)
     if (blocked.length) { setError(`${blocked.length} payslip(s) are blocked. Fix them before finalising.`); return }
     const unverified = context.holidays.filter((h) => !h.verified)
@@ -304,9 +308,10 @@ export default function PayrollRuns({ staff, profiles }) {
   const totals = items.reduce((t, i) => ({ gross: t.gross + Number(i.gross_pay), ded: t.ded + Number(i.total_deductions), net: t.net + Number(i.net_pay), employer: t.employer + Number(i.employer_epf) + Number(i.employer_socso) + Number(i.employer_eis), meal: t.meal + Number(i.meal_benefit || 0) }), { gross: 0, ded: 0, net: 0, employer: 0, meal: 0 })
   const locked = selected?.status === 'finalised'
   // ABSENT changed in the workshop after this run was calculated (draft) or finalised (locked).
-  // Items calculated before ABSENT was supported have no stored `absence` and are not compared.
+  // Finalised items calculated before ABSENT was supported have no stored `absence` and are not compared;
+  // such draft items are compared with no ABSENT (Review/Recalculate would now deduct them).
   const absenceChanges = items.flatMap((item) => {
-    const stored = item.attendance_summary?.absence
+    const stored = item.attendance_summary?.absence || (selected?.status === 'finalised' ? null : { dates: [] })
     const current = context.absence?.[item.staff_id]
     if (!stored || !current) return []
     const before = new Set(stored.dates || [])
@@ -363,6 +368,6 @@ export default function PayrollRuns({ staff, profiles }) {
       <div className="mt-5 flex flex-wrap gap-2">{Object.entries(REPORTS).map(([key, report]) => <Button key={key} variant="secondary" onClick={() => downloadCsv(`${selected.period.slice(0, 7)}-${key}${locked ? '' : '-DRAFT'}.csv`, report.build(items, people, profiles))}><Download size={15} /> {report.label}</Button>)}</div>
     </Card>}
 
-    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} currentAbsence={context.absence?.[editing.staff_id]} company={company} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
+    {editing && selected && profiles[editing.staff_id] && <ItemEditor item={editing} person={people[editing.staff_id] || {}} profile={profiles[editing.staff_id]} run={selected} uplDays={context.upl[editing.staff_id] || 0} currentAbsence={context.absence?.[editing.staff_id]} dataLoaded={context.loaded} company={company} onClose={() => setEditing(null)} onSaved={(row) => { setItems((prev) => prev.map((i) => (i.id === row.id ? row : i))); setEditing(null); setNotice('Payslip updated.') }} />}
   </div>
 }
