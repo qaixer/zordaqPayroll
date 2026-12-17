@@ -16,7 +16,7 @@ export function monthRange(month) {
   return { period: `${year}-${pad(mon)}-01`, start: `${year}-${pad(mon)}-01`, end: `${year}-${pad(mon)}-${pad(days)}`, days }
 }
 
-/** 'YYYY-MM' of the month before. Salary is paid on the 28th, so OT / rest day / holiday / UPL come from this month. */
+/** 'YYYY-MM' of the month before. Salary is paid on the 28th, so OT / rest day / holiday / UPL / ABSENT come from this month. */
 export function previousMonth(month) {
   const [year, mon] = month.split('-').map(Number)
   const d = new Date(Date.UTC(year, mon - 2, 1))
@@ -149,6 +149,62 @@ export function countUplDays(leaves, staffId, month) {
     .reduce((total, leave) => total + daysBetweenInclusive(leave.start_date < start ? start : leave.start_date, leave.end_date > end ? end : leave.end_date), 0)
 }
 
+/** Approved leave (any type) covering `date`, or undefined. */
+function leaveOn(leaves, staffId, date) {
+  return leaves.find((leave) => leave.staff_id === staffId && leave.status === 'Approved' && leave.start_date <= date && leave.end_date >= date)
+}
+
+/** AWOL warning threshold: more than this many consecutive working days absent (s15(2) Employment Act 1955). */
+export const AWOL_CONSECUTIVE_DAYS = 2
+
+const shortDate = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+
+/**
+ * Active ABSENT days (unauthorised absence, s18A) for one staff member in the month, from the workshop table
+ * `attendance_absences`. Only rows with status 'absent' count. A date is NOT deducted (and is listed in `problems`
+ * for the admin to check) when it has a clock-in, an Approved leave (UPL is then counted once, as UPL; MC/AL are paid),
+ * falls on a rest day or public holiday, or is outside the employment dates.
+ * `awol` lists runs of deducted ABSENT dates longer than AWOL_CONSECUTIVE_DAYS working days (rest days and public
+ * holidays in between are skipped, they do not break the run). Warning only.
+ */
+export function summarizeAbsences({ absences = [], attendance = [], leaves = [], staffId, month, holidayDates = new Set(), profile = {}, restDay = REST_DAY }) {
+  const { start, end } = monthRange(month)
+  const clockInDates = new Set(attendance.filter((a) => a.staff_id === staffId && a.type === 'in').map((a) => localDate(a.timestamp)))
+  const candidates = [...new Set(absences
+    .filter((row) => row.staff_id === staffId && row.status === 'absent' && row.absence_date >= start && row.absence_date <= end)
+    .map((row) => row.absence_date))].sort()
+  const dates = []
+  const problems = []
+  for (const date of candidates) {
+    const leave = leaveOn(leaves, staffId, date)
+    let issue = null
+    if (clockInDates.has(date)) issue = 'marked ABSENT but has a clock-in. Not deducted; update the ABSENT record in the workshop app.'
+    else if (leave && leave.type === 'UPL') issue = 'ABSENT and Approved UPL on the same date. Counted once, as UPL; update the ABSENT record in the workshop app.'
+    else if (leave) issue = `ABSENT and Approved ${leave.type} on the same date. Paid leave, not deducted; update the ABSENT record in the workshop app.`
+    else if (holidayDates.has(date)) issue = 'ABSENT on a public holiday. Not deducted (not a working day).'
+    else if (dayOfWeek(date) === restDay) issue = 'ABSENT on a rest day (Sunday). Not deducted (not a working day).'
+    else if ((profile.date_joined && date < profile.date_joined) || (profile.date_left && date > profile.date_left)) issue = 'ABSENT outside the employment dates. Not deducted.'
+    if (issue) problems.push(`${date}: ${issue}`)
+    else dates.push(date)
+  }
+
+  // Consecutive working days: walk from each deducted date to the next, skipping rest days and public holidays.
+  const isWorkingDay = (date) => dayOfWeek(date) !== restDay && !holidayDates.has(date)
+  const runs = []
+  for (const date of dates) {
+    const run = runs[runs.length - 1]
+    if (run) {
+      let next = addDays(run[run.length - 1], 1)
+      while (next < date && !isWorkingDay(next)) next = addDays(next, 1)
+      if (next === date) { run.push(date); continue }
+    }
+    runs.push([date])
+  }
+  const awol = runs.filter((run) => run.length > AWOL_CONSECUTIVE_DAYS)
+    .map((run) => ({ from: run[0], to: run[run.length - 1], days: run.length, warning: `Check AWOL process (s15(2)): absent ${run.length} working days in a row (${shortDate(run[0])} – ${shortDate(run[run.length - 1])}).` }))
+  return { dates, days: dates.length, problems, awol }
+}
+
 /** Days in the month before the join date or after the leave date (pro-rata for new joiners / leavers). */
 export function daysNotEmployed(profile, month) {
   const { start, end, days } = monthRange(month)
@@ -194,14 +250,16 @@ export function pcbYearToDate(priorItems) {
 /**
  * Builds the payroll engine input for one staff member.
  * `month` is the payroll (pay) month: basic salary and pro-rata use it.
- * `uplDays` and the attendance-based adjustments come from `variablesMonth` (the previous month, by default).
+ * `uplDays`, `absentDays` and the attendance-based adjustments come from `variablesMonth` (the previous month, by default).
  */
-export function buildEngineInput({ person, profile, month, uplDays, adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 }, variablesMonth = month }) {
+export function buildEngineInput({ person, profile, month, uplDays, absentDays = 0, adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 }, variablesMonth = month }) {
   const { days } = monthRange(month)
   // The engine deducts UPL at gaji_pokok / jumlah_hari_bulan. Scale the days so the deduction uses the
   // daily rate of the month in which the UPL was taken: (basic / days) x upl x days / daysPrev = basic / daysPrev x upl.
   const daysOfUplMonth = monthRange(variablesMonth).days
   const uplForEngine = uplDays && daysOfUplMonth !== days ? (uplDays * days) / daysOfUplMonth : uplDays
+  // ABSENT (s18A) uses the same formula as UPL: basic / days of the ABSENT month x days.
+  const absentForEngine = absentDays && daysOfUplMonth !== days ? (absentDays * days) / daysOfUplMonth : absentDays
   return {
     bulan: Number(month.slice(5, 7)),
     kategori_pcb: kategoriPcb(profile.marital_status, profile.spouse_has_income !== false, Number(profile.children_count || 0)),
@@ -212,6 +270,7 @@ export function buildEngineInput({ person, profile, month, uplDays, adjustments,
     jam_kerja_sehari: Number(profile.working_hours_per_day),
     hari_tidak_bekerja_masuk_keluar: daysNotEmployed(profile, month),
     hari_upl: uplForEngine,
+    hari_absent: absentForEngine || 0,
     baki_cuti_tahunan_tunai: Number(adjustments.baki_cuti_tahunan_tunai || 0),
     jam_ot_biasa: Number(adjustments.jam_ot_biasa || 0),
     jam_normal_hari_rehat: (adjustments.jam_normal_hari_rehat || []).map(Number),

@@ -1,7 +1,7 @@
 // Run: node src/lib/payroll/month.test.js
 import assert from 'node:assert/strict'
-import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, defaultPayDate, employedInMonth, monthRange, pcbYearToDate, previousMonth, summarizeAttendance } from './month.js'
-import { keJson, kiraPayroll } from './payroll_engine.js'
+import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, defaultPayDate, employedInMonth, monthRange, pcbYearToDate, previousMonth, summarizeAbsences, summarizeAttendance } from './month.js'
+import { janaSlipTeks, keJson, kiraPayroll } from './payroll_engine.js'
 
 let passed = 0
 function test(name, fn) {
@@ -147,6 +147,123 @@ test('day with a matched pair and a dangling clock in earns no OT', () => {
 test('rest day hours are floored to 15-minute blocks', () => {
   const s = summarizeAttendance(rec('2026-11-08', '09:00', '14:10'), { hoursPerDay: 7.5, month: '2026-11' })
   assert.deepEqual(s.jam_normal_hari_rehat, [4]) // 5h10 - 1h = 4h10 -> 4h
+})
+
+
+// ABSENT (unauthorised absence, s18A): same formula as UPL, separate line, taken from the previous month.
+console.log('ABSENT')
+const absent = (staff_id, absence_date, status = 'absent') => ({ staff_id, absence_date, status })
+const noAdj = defaultAdjustments({ jam_ot_biasa: 0, jam_normal_hari_rehat: [], hari_kerja_cuti_umum: 0, jam_ot_cuti_umum: 0 })
+const base = { basic_salary: '2000', fixed_allowance: '0', working_hours_per_day: '7.5', marital_status: 'bujang' }
+const slipFor = ({ month, variablesMonth, uplDays = 0, absentDays = 0, profile = base }) => keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile, month, uplDays, absentDays, adjustments: noAdj, variablesMonth })))
+
+test('ABSENT only: active rows in the month, leave/present rows ignored', () => {
+  // 2026-11-03 Tue, 2026-11-04 Wed
+  const rows = [absent('a', '2026-11-03'), absent('a', '2026-11-04'), absent('a', '2026-11-05', 'leave'), absent('a', '2026-11-06', 'present'), absent('b', '2026-11-03'), absent('a', '2026-10-30'), absent('a', '2026-12-01')]
+  const s = summarizeAbsences({ absences: rows, staffId: 'a', month: '2026-11' })
+  assert.deepEqual(s.dates, ['2026-11-03', '2026-11-04'])
+  assert.equal(s.days, 2)
+  assert.equal(s.problems.length, 0)
+  assert.equal(s.awol.length, 0)
+  // Pay month Dec (31 days), ABSENT 2 days in Nov (30 days): 2000 / 30 x 2 = 133.33, separate from UPL.
+  const r = slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: s.days })
+  assert.equal(r.pendapatan.tolak_absent, '133.33')
+  assert.equal(r.pendapatan.tolak_upl, '0.00')
+  assert.equal(r.pendapatan.gaji_kasar, '1866.67')
+})
+
+test('ABSENT affects EPF/SOCSO/EIS/PCB exactly like UPL of the same days', () => {
+  for (const [month, variablesMonth, n] of [['2026-12', '2026-11', 2], ['2027-02', '2027-01', 1], ['2027-03', '2027-02', 3]]) {
+    const a = slipFor({ month, variablesMonth, absentDays: n })
+    const u = slipFor({ month, variablesMonth, uplDays: n })
+    assert.equal(a.pendapatan.tolak_absent, u.pendapatan.tolak_upl)
+    assert.equal(a.pendapatan.gaji_kasar, u.pendapatan.gaji_kasar)
+    assert.deepEqual(a.potongan_pekerja, u.potongan_pekerja)
+    assert.deepEqual(a.caruman_majikan, u.caruman_majikan)
+    assert.equal(a.gaji_bersih, u.gaji_bersih)
+  }
+})
+
+test('ABSENT + UPL on different dates: two separate lines', () => {
+  // Pay month Feb 2027, Jan 2027 has 31 days: 2000 / 31 = 64.52 each
+  const leaves = [{ staff_id: 'a', type: 'UPL', status: 'Approved', start_date: '2027-01-05', end_date: '2027-01-05' }]
+  const s = summarizeAbsences({ absences: [absent('a', '2027-01-06')], leaves, staffId: 'a', month: '2027-01' })
+  assert.equal(s.days, 1)
+  const r = slipFor({ month: '2027-02', variablesMonth: '2027-01', uplDays: countUplDays(leaves, 'a', '2027-01'), absentDays: s.days })
+  assert.equal(r.pendapatan.tolak_upl, '64.52')
+  assert.equal(r.pendapatan.tolak_absent, '64.52')
+  assert.equal(r.pendapatan.gaji_pokok_terlaras, '1870.96')
+})
+
+test('same date in UPL and ABSENT: counted once (as UPL) and listed in problems', () => {
+  const leaves = [{ staff_id: 'a', type: 'UPL', status: 'Approved', start_date: '2026-11-03', end_date: '2026-11-04' }]
+  const s = summarizeAbsences({ absences: [absent('a', '2026-11-03'), absent('a', '2026-11-05')], leaves, staffId: 'a', month: '2026-11' })
+  assert.deepEqual(s.dates, ['2026-11-05'])
+  assert.equal(countUplDays(leaves, 'a', '2026-11') + s.days, 3)
+  assert.equal(s.problems.length, 1)
+  assert.ok(s.problems[0].startsWith('2026-11-03') && s.problems[0].includes('Counted once, as UPL'))
+})
+
+test('ABSENT on paid leave (MC/AL) or with a clock-in is not deducted', () => {
+  const leaves = [{ staff_id: 'a', type: 'MC', status: 'Approved', start_date: '2026-11-03', end_date: '2026-11-03' }, { staff_id: 'a', type: 'AL', status: 'Pending', start_date: '2026-11-05', end_date: '2026-11-05' }]
+  const attendance = [{ staff_id: 'a', ...rec('2026-11-04', '09:00', '18:00')[0] }, { staff_id: 'b', ...rec('2026-11-05', '09:00', '18:00')[0] }]
+  const s = summarizeAbsences({ absences: [absent('a', '2026-11-03'), absent('a', '2026-11-04'), absent('a', '2026-11-05')], leaves, attendance, staffId: 'a', month: '2026-11' })
+  assert.deepEqual(s.dates, ['2026-11-05']) // Pending AL does not cancel ABSENT; another staff's clock-in does not count
+  assert.equal(s.problems.length, 2)
+  assert.ok(s.problems[0].includes('Approved MC'))
+  assert.ok(s.problems[1].includes('clock-in'))
+})
+
+test('ABSENT on Sunday or public holiday is not deducted', () => {
+  // 2026-11-08 Sunday, 2026-11-10 holiday
+  const s = summarizeAbsences({ absences: [absent('a', '2026-11-08'), absent('a', '2026-11-10'), absent('a', '2026-11-11')], staffId: 'a', month: '2026-11', holidayDates: new Set(['2026-11-10']) })
+  assert.deepEqual(s.dates, ['2026-11-11'])
+  assert.equal(s.problems.length, 2)
+})
+
+test('ABSENT uses the daily rate of its own month: 28, 30 and 31 days', () => {
+  assert.equal(slipFor({ month: '2027-03', variablesMonth: '2027-02', absentDays: 1 }).pendapatan.tolak_absent, '71.43') // 2000 / 28
+  assert.equal(slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: 1 }).pendapatan.tolak_absent, '66.67') // 2000 / 30
+  assert.equal(slipFor({ month: '2027-02', variablesMonth: '2027-01', absentDays: 1 }).pendapatan.tolak_absent, '64.52') // 2000 / 31
+})
+
+test('new joiner / leaver mid month: ABSENT outside employment dates ignored', () => {
+  const profile = { ...base, date_joined: '2026-11-10', date_left: '2026-11-20' }
+  const s = summarizeAbsences({ absences: [absent('a', '2026-11-09'), absent('a', '2026-11-12'), absent('a', '2026-11-21')], staffId: 'a', month: '2026-11', profile })
+  assert.deepEqual(s.dates, ['2026-11-12'])
+  assert.equal(s.problems.filter((p) => p.includes('outside the employment dates')).length, 2)
+  // Joiner (10 Nov): Dec pay month is a full month, 1 ABSENT day from Nov deducted at 2000 / 30
+  const joiner = slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: 1, profile: { ...base, date_joined: '2026-11-10' } })
+  assert.equal(joiner.pendapatan.tolak_absent, '66.67')
+  assert.equal(joiner.pendapatan.gaji_pokok_terlaras, '1933.33')
+})
+
+test('leaver: deduction above basic salary cannot be taken, warning shown', () => {
+  // Left 20 Nov: Dec basic is fully pro-rated away, so the Nov ABSENT cannot be deducted in the Dec run.
+  const r = slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: 1, profile: { ...base, date_left: '2026-11-20' } })
+  assert.equal(r.pendapatan.gaji_pokok_terlaras, '0.00')
+  assert.ok(r.amaran.some((a) => a.includes('tidak dapat ditolak') && a.includes('66.67')))
+  // No warning for a normal ABSENT deduction
+  assert.ok(!slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: 2 }).amaran.some((a) => a.includes('tidak dapat ditolak')))
+})
+
+test('AWOL warning: more than 2 consecutive working days, Sunday and holidays skipped', () => {
+  // Sat 7 Nov, (Sun 8), Mon 9 = 2 working days: no warning
+  assert.equal(summarizeAbsences({ absences: [absent('a', '2026-11-07'), absent('a', '2026-11-09')], staffId: 'a', month: '2026-11' }).awol.length, 0)
+  // Sat 7, (Sun 8), Mon 9, (Tue 10 holiday), Wed 11 = 3 working days in a row
+  const s = summarizeAbsences({ absences: [absent('a', '2026-11-07'), absent('a', '2026-11-09'), absent('a', '2026-11-11'), absent('a', '2026-11-13')], staffId: 'a', month: '2026-11', holidayDates: new Set(['2026-11-10']) })
+  assert.equal(s.awol.length, 1)
+  assert.deepEqual([s.awol[0].from, s.awol[0].to, s.awol[0].days], ['2026-11-07', '2026-11-11', 3])
+  assert.ok(s.awol[0].warning.startsWith('Check AWOL process (s15(2))'))
+  // A working day in between (Thu 12 Nov not absent) breaks the run
+  assert.equal(summarizeAbsences({ absences: [absent('a', '2026-11-11'), absent('a', '2026-11-13'), absent('a', '2026-11-14')], staffId: 'a', month: '2026-11' }).awol.length, 0)
+})
+
+test('payslip text shows ABSENT as its own line only when present', () => {
+  const withAbsent = janaSlipTeks(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, absentDays: 1, adjustments: noAdj, variablesMonth: '2026-11' })))
+  assert.ok(withAbsent.includes('Tolak ABSENT'))
+  const without = janaSlipTeks(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, adjustments: noAdj, variablesMonth: '2026-11' })))
+  assert.ok(!without.includes('Tolak ABSENT'))
 })
 
 console.log(`\n${passed} tests passed`)
