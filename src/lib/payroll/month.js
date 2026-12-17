@@ -167,11 +167,19 @@ const shortDate = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en
  * `awol` lists runs of deducted ABSENT dates longer than AWOL_CONSECUTIVE_DAYS working days (rest days and public
  * holidays in between are skipped, they do not break the run). Warning only.
  */
-export function summarizeAbsences({ absences = [], attendance = [], leaves = [], staffId, month, holidayDates = new Set(), profile = {}, restDay = REST_DAY }) {
-  const { start, end } = monthRange(month)
-  const clockInDates = new Set(attendance.filter((a) => a.staff_id === staffId && a.type === 'in').map((a) => localDate(a.timestamp)))
+/** Malaysia-time dates on which the staff member clocked in. */
+function clockInDatesOf(attendance, staffId) {
+  return new Set(attendance.filter((a) => a.staff_id === staffId && a.type === 'in').map((a) => localDate(a.timestamp)))
+}
+
+/**
+ * ABSENT dates (status 'absent') between `from` and `to`, split into valid ones (deducted under s18A) and
+ * ones with an issue (clock-in, Approved leave, rest day, public holiday, outside employment dates).
+ */
+function checkAbsences({ absences, attendance, leaves, staffId, from, to, holidayDates, profile, restDay }) {
+  const clockInDates = clockInDatesOf(attendance, staffId)
   const candidates = [...new Set(absences
-    .filter((row) => row.staff_id === staffId && row.status === 'absent' && row.absence_date >= start && row.absence_date <= end)
+    .filter((row) => row.staff_id === staffId && row.status === 'absent' && row.absence_date >= from && row.absence_date <= to)
     .map((row) => row.absence_date))].sort()
   const dates = []
   const problems = []
@@ -187,6 +195,12 @@ export function summarizeAbsences({ absences = [], attendance = [], leaves = [],
     if (issue) problems.push(`${date}: ${issue}`)
     else dates.push(date)
   }
+  return { dates, problems }
+}
+
+export function summarizeAbsences({ absences = [], attendance = [], leaves = [], staffId, month, holidayDates = new Set(), profile = {}, restDay = REST_DAY }) {
+  const { start, end } = monthRange(month)
+  const { dates, problems } = checkAbsences({ absences, attendance, leaves, staffId, from: start, to: end, holidayDates, profile, restDay })
 
   // Consecutive working days: walk from each deducted date to the next, skipping rest days and public holidays.
   const isWorkingDay = (date) => dayOfWeek(date) !== restDay && !holidayDates.has(date)
@@ -203,6 +217,74 @@ export function summarizeAbsences({ absences = [], attendance = [], leaves = [],
   const awol = runs.filter((run) => run.length > AWOL_CONSECUTIVE_DAYS)
     .map((run) => ({ from: run[0], to: run[run.length - 1], days: run.length, warning: `Check AWOL process (s15(2)): absent ${run.length} working days in a row (${shortDate(run[0])} – ${shortDate(run[run.length - 1])}).` }))
   return { dates, days: dates.length, problems, awol }
+}
+
+/** Days either side of the variables month read for s60D(2): enough for a holiday block and the working days around it. */
+export const HOLIDAY_WINDOW_DAYS = 14
+
+/** Date range to load for one variables month: the month plus HOLIDAY_WINDOW_DAYS either side. */
+export function holidayWindow(month) {
+  const { start, end } = monthRange(month)
+  return { from: addDays(start, -HOLIDAY_WINDOW_DAYS), to: addDays(end, HOLIDAY_WINDOW_DAYS) }
+}
+
+/**
+ * Possible loss of holiday pay under Employment Act 1955 s60D(2): absent without consent on the working day
+ * immediately before or after a public holiday, or a run of consecutive public holidays (a rest day in between does
+ * not break the run). Only valid ABSENT dates count (as `summarizeAbsences` would deduct them); Approved UPL/MC/AL do
+ * not. Applies to every staff member: the First Schedule (para 1A) only excludes s60D(3) and (4) above RM4,000.
+ * Flags each holiday of the block that falls in `month`, inside the employment dates, not on a rest day (its
+ * substitute day carries the pay), not inside Approved leave and without a clock-in. Whether there was a reasonable excuse is the admin's call.
+ * `holidays`: [{ holiday_date, name }] covering at least `holidayWindow(month)`; absences/attendance/leaves likewise.
+ */
+export function detectHolidayPayForfeits({ absences = [], attendance = [], leaves = [], holidays = [], staffId, month, profile = {}, restDay = REST_DAY }) {
+  const { start, end } = monthRange(month)
+  const { from, to } = holidayWindow(month)
+  const names = new Map(holidays.map((h) => [h.holiday_date, h.name]))
+  const holidayDates = new Set(names.keys())
+  const isWorkingDay = (date) => dayOfWeek(date) !== restDay && !holidayDates.has(date)
+  const valid = new Set(checkAbsences({ absences, attendance, leaves, staffId, from, to, holidayDates, profile, restDay }).dates)
+  const clockIns = clockInDatesOf(attendance, staffId)
+  const employed = (date) => !(profile.date_joined && date < profile.date_joined) && !(profile.date_left && date > profile.date_left)
+
+  // Blocks of public holidays with only rest days / other holidays between them.
+  const blocks = []
+  for (const date of [...holidayDates].sort()) {
+    const block = blocks[blocks.length - 1]
+    if (block) {
+      let next = addDays(block[block.length - 1], 1)
+      while (next < date && !isWorkingDay(next)) next = addDays(next, 1)
+      if (next === date) { block.push(date); continue }
+    }
+    blocks.push([date])
+  }
+  const step = (date, dir) => {
+    let d = addDays(date, dir)
+    for (let i = 0; i < 31 && !isWorkingDay(d); i += 1) d = addDays(d, dir)
+    return d
+  }
+
+  const flags = []
+  for (const block of blocks) {
+    if (block[block.length - 1] < start || block[0] > end) continue
+    const before = step(block[0], -1)
+    const after = step(block[block.length - 1], 1)
+    const absentDates = [before, after].filter((d) => valid.has(d))
+    if (!absentDates.length) continue
+    for (const date of block) {
+      // A holiday inside Approved leave is not flagged: UPL already leaves it unpaid (calendar days), and for MC/AL
+      // s60D(1B) gives a substitute day instead.
+      if (date < start || date > end || !employed(date) || dayOfWeek(date) === restDay || clockIns.has(date) || leaveOn(leaves, staffId, date)) continue
+      flags.push({ date, name: names.get(date) || '', absent_dates: absentDates, block_from: block[0], block_to: block[block.length - 1] })
+    }
+  }
+  return { flags, dates: flags.map((f) => f.date) }
+}
+
+/** Holiday dates the admin ticked (`adjustments.cuti_umum_hilang`) that were actually detected. Others are ignored. */
+export function forfeitedHolidayDates(adjustments, detectedDates = []) {
+  const detected = new Set(detectedDates)
+  return [...new Set(Array.isArray(adjustments?.cuti_umum_hilang) ? adjustments.cuti_umum_hilang : [])].filter((d) => detected.has(d)).sort()
 }
 
 /** Days in the month before the join date or after the leave date (pro-rata for new joiners / leavers). */
@@ -229,6 +311,8 @@ export function defaultAdjustments(summary) {
     elaun_lain_atau_bonus: 0,
     potongan_lain: 0,
     baki_cuti_tahunan_tunai: 0,
+    // s60D(2): holiday dates the admin decided to forfeit (no reasonable excuse). Default: none, paid in full.
+    cuti_umum_hilang: [],
     catatan: '',
   }
 }
@@ -251,8 +335,10 @@ export function pcbYearToDate(priorItems) {
  * Builds the payroll engine input for one staff member.
  * `month` is the payroll (pay) month: basic salary and pro-rata use it.
  * `uplDays`, `absentDays` and the attendance-based adjustments come from `variablesMonth` (the previous month, by default).
+ * `forfeitableHolidays`: dates from `detectHolidayPayForfeits`; only those ticked in `adjustments.cuti_umum_hilang` are
+ * deducted (ORP each, s60D(2)).
  */
-export function buildEngineInput({ person, profile, month, uplDays, absentDays = 0, adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 }, variablesMonth = month }) {
+export function buildEngineInput({ person, profile, month, uplDays, absentDays = 0, forfeitableHolidays = [], adjustments, pcbYtd = { y: 0, k: 0, x: 0, z: 0 }, variablesMonth = month }) {
   const { days } = monthRange(month)
   // The engine deducts UPL at gaji_pokok / jumlah_hari_bulan. Scale the days so the deduction uses the
   // daily rate of the month in which the UPL was taken: (basic / days) x upl x days / daysPrev = basic / daysPrev x upl.
@@ -271,6 +357,7 @@ export function buildEngineInput({ person, profile, month, uplDays, absentDays =
     hari_tidak_bekerja_masuk_keluar: daysNotEmployed(profile, month),
     hari_upl: uplForEngine,
     hari_absent: absentForEngine || 0,
+    hari_cuti_umum_hilang: forfeitedHolidayDates(adjustments, forfeitableHolidays).length,
     baki_cuti_tahunan_tunai: Number(adjustments.baki_cuti_tahunan_tunai || 0),
     jam_ot_biasa: Number(adjustments.jam_ot_biasa || 0),
     jam_normal_hari_rehat: (adjustments.jam_normal_hari_rehat || []).map(Number),

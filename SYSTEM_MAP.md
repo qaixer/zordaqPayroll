@@ -14,6 +14,7 @@
 > 16 Dis 2026 (payroll): table `payroll_meal_ledger` + edge function `payroll-gxbank-ingest` (rekod duit makan GXBank dari Gmail). Tiada kesan workshop.
 > 17 Dis 2026: notifikasi dalaman admin → staff: table `staff_notifications` + `staff_notification_recipients`, RPC `send_staff_notification`, `acknowledge_staff_notification`, `dismiss_staff_notification` (migration `20261217090000_staff_notifications.sql`, sudah di live 17 Dis). Tiada kesan payroll.
 > 17 Dis 2026: status ABSENT (tidak hadir tanpa kebenaran): table `attendance_absences` + `attendance_absence_audit`, RPC `mark_attendance_absent`, `resolve_attendance_absence`, `link_leave_to_absences`, cron `attendance-auto-absent` → `mark_unrecorded_absences()` (migration `20261217120000_attendance_absences.sql`, sudah di live 17 Dis; cron dalam `supabase/manual/attendance_auto_absent_cron.sql`, dijadual semula di live 17 Dis selepas PR payroll merge, aktif).
+> 17 Dis 2026 (payroll): **potongan cuti umum s60D(2)** (ABSENT sah tepat sebelum/selepas cuti umum, Paan tanda per cuti umum dalam `payroll_items.inputs.adjustments.cuti_umum_hilang`, tolak ORP × hari) dan **ORP/HRP/had RM4,000/prorata s18A guna gaji pokok + elaun tetap** (`fixed_allowance`). Payroll kini baca `attendance`, `leave_requests`, `attendance_absences` dan `payroll_public_holidays` untuk bulan variabel **±14 hari**. Tiada migration, tiada perubahan table workshop.
 > 17 Dis 2026 (payroll): payroll **potong ABSENT** (s18A, gaji tidak diperoleh, bukan s24): baca `attendance_absences` `status = 'absent'` bulan variabel (`previousMonth`), formula sama dengan UPL, baris slip berasingan "Unpaid absence". Tiada migration, tiada perubahan table workshop.
 
 ## 1. Gambaran keseluruhan
@@ -41,7 +42,7 @@ Edge function shared: `invite-staff`, `admin-update-password`
 **Attendance**
 | Table | Fungsi |
 |---|---|
-| `attendance` | Rekod clock in/out (type `in`/`out`), GPS lat/lng, distance_m, edited_by_admin, `source` (`app` = GPS wajib; `ai` = melalui MCP, lat/lng/distance_m NULL, check `attendance_gps_by_source`). Staff insert terus hanya `source='app'`; rekod `ai` hanya melalui RPC `attendance_clock_via_ai` (token OAuth ada `client_id`). Payroll baca `staff_id/type/timestamp` sahaja — rekod `ai` dikira sama |
+| `attendance` | Rekod clock in/out (type `in`/`out`), GPS lat/lng, distance_m, edited_by_admin, `source` (`app` = GPS wajib; `ai` = melalui MCP, lat/lng/distance_m NULL, check `attendance_gps_by_source`). Staff insert terus hanya `source='app'`; rekod `ai` hanya melalui RPC `attendance_clock_via_ai` (token OAuth ada `client_id`). Payroll baca `id/staff_id/type/timestamp` sahaja (id untuk susunan halaman) — rekod `ai` dikira sama |
 | `attendance_audit_log` | Log setiap edit attendance oleh admin (wajib ada reason) |
 | `settings` | Satu baris (id=1): lokasi GPS bengkel (`workshop_lat`, `workshop_lng`) & `radius_m` untuk clock-in |
 
@@ -148,6 +149,7 @@ Edge function payroll: `payroll-gxbank-ingest` (`supabase/functions/payroll-gxba
 WORKSHOP                              PAYROLL
 attendance      ──(payroll baca)──►  payroll_items.attendance_summary
 attendance_absences ─(payroll baca, status='absent')─► potongan s18A (`summarizeAbsences`, `payroll_items.attendance_summary.absence`)
+                    └─(bulan variabel ±14 hari)──► flag s60D(2) (`detectHolidayPayForfeits`, `payroll_items.attendance_summary.holiday_forfeit`)
 leave_requests  ──(payroll baca)──►  potongan / UPL (semua jenis Approved dibaca untuk semak ABSENT bertindih)
 leave_balances  ──(payroll baca)──►  baki cuti
 profiles  ◄──────────── kedua-dua ────────────►  payroll_employees.staff_id

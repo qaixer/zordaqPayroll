@@ -1,5 +1,6 @@
 // Printable payslips: opens a print-ready window; the browser's "Save as PDF" produces the PDF.
 import { totalPackage } from './meal.js'
+import { forfeitedHolidayDates } from './month.js'
 export const COMPANY_NAME = 'Zordaq Motorsports JB'
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -33,10 +34,14 @@ export function payslipHtml({ item, person, profile, period, payDate, company })
   const m = r.caruman_majikan || {}
   const absence = item.attendance_summary?.absence
   const absenceLabel = absence?.days ? `Less: unpaid absence (${absence.days} day(s): ${absence.dates.map(shortDay).join(', ')})` : 'Less: unpaid absence'
+  const forfeited = forfeitedHolidayDates(item.inputs?.adjustments, item.attendance_summary?.holiday_forfeit?.dates)
+  const forfeitDays = Number(p.hari_cuti_umum_hilang || forfeited.length || 0)
+  const forfeitLabel = `Less: holiday pay forfeited – s60D(2) (${forfeitDays} day(s)${forfeited.length ? `: ${forfeited.map(shortDay).join(', ')}` : ''})`
   const earnings = [
     ['Basic salary', p.gaji_pokok],
     ['Less: unpaid leave (UPL)', p.tolak_upl ? -p.tolak_upl : 0],
     [absenceLabel, p.tolak_absent ? -p.tolak_absent : 0],
+    [forfeitLabel, p.tolak_cuti_umum_hilang ? -p.tolak_cuti_umum_hilang : 0],
     ['Less: days not employed', p.tolak_masuk_keluar ? -p.tolak_masuk_keluar : 0],
     ['Fixed allowance', p.elaun_tetap],
     ['Bonus / other allowance', p.elaun_lain_atau_bonus],

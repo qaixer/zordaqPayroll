@@ -30,7 +30,9 @@ export function profileWarnings(profile) {
   const warnings = []
   const basic = Number(profile.basic_salary || 0)
   if (profile.employment_type === 'full_time' && basic > 0 && basic < MINIMUM_WAGE) warnings.push(`Basic salary is below the RM${MINIMUM_WAGE.toLocaleString()} minimum wage for full-time staff.`)
-  if (profile.layak_ot && basic > OT_ELIGIBILITY_LIMIT && !profile.is_manual_worker) warnings.push(`Salary above RM${OT_ELIGIBILITY_LIMIT.toLocaleString()} and not a manual worker: not entitled to statutory OT.`)
+  // Same test as the engine: wages = basic + fixed allowance (First Schedule para 1A / 3).
+  const wages = basic + Number(profile.fixed_allowance || 0)
+  if (profile.layak_ot && wages > OT_ELIGIBILITY_LIMIT && !profile.is_manual_worker) warnings.push(`Wages (basic + fixed allowance) above RM${OT_ELIGIBILITY_LIMIT.toLocaleString()} and not a manual worker: not entitled to statutory OT.`)
   if (profile.date_left && profile.date_joined && profile.date_left < profile.date_joined) warnings.push('Date left is before date joined.')
   return warnings
 }
@@ -103,7 +105,7 @@ function ProfileEditor({ person, saved, onClose, onSaved }) {
           <div className="grid gap-4 sm:grid-cols-3"><Field label="Employment type"><Select value={form.employment_type} onChange={update('employment_type')}><option value="full_time">Full time</option><option value="part_time">Part time</option></Select></Field><Field label="Hours per day"><Input type="number" min="1" max="24" step="0.5" value={form.working_hours_per_day} onChange={update('working_hours_per_day')} /></Field><Field label="Days per week"><Input type="number" min="1" max="7" step="0.5" value={form.working_days_per_week} onChange={update('working_days_per_week')} /></Field></div>
           <div className="grid gap-3 sm:grid-cols-2"><Checkbox label="Eligible for OT" hint="Off: no OT, rest day or public holiday pay from attendance." checked={form.layak_ot} onChange={update('layak_ot')} /><Checkbox label="Manual worker" hint="Manual workers are entitled to statutory OT regardless of salary." checked={form.is_manual_worker} onChange={update('is_manual_worker')} /></div>
         </>)}
-        {section('Pay', <div className="grid gap-4 sm:grid-cols-2"><Field label="Basic salary (RM / month)"><Input required type="number" min="0" step="0.01" value={form.basic_salary} onChange={update('basic_salary')} placeholder="2600.00" /></Field><Field label="Fixed allowance (RM / month)"><Input type="number" min="0" step="0.01" value={form.fixed_allowance} onChange={update('fixed_allowance')} /></Field></div>)}
+        {section('Pay', <div className="grid gap-4 sm:grid-cols-2"><Field label="Basic salary (RM / month)"><Input required type="number" min="0" step="0.01" value={form.basic_salary} onChange={update('basic_salary')} placeholder="2600.00" /></Field><Field label="Fixed allowance (RM / month)" hint="Fixed cash allowance for work. Counts as wages: in ORP/OT rates, the RM4,000 OT limit and pro-rata. Not for housing or travel allowance."><Input type="number" min="0" step="0.01" value={form.fixed_allowance} onChange={update('fixed_allowance')} /></Field></div>)}
         {section('Statutory', <>
           <div className="grid gap-4 sm:grid-cols-3"><Field label="EPF (KWSP) no."><Input value={form.epf_no} onChange={update('epf_no')} /></Field><Field label="SOCSO (PERKESO) no."><Input value={form.socso_no} onChange={update('socso_no')} /></Field><Field label="Income tax no."><Input value={form.tax_no} onChange={update('tax_no')} /></Field></div>
           <div className="grid gap-3 sm:grid-cols-3"><Checkbox label="EPF (KWSP)" checked={form.epf_eligible} onChange={update('epf_eligible')} /><Checkbox label="SOCSO (PERKESO)" checked={form.socso_eligible} onChange={update('socso_eligible')} /><Checkbox label="EIS (SIP)" checked={form.eis_eligible} onChange={update('eis_eligible')} /></div>
