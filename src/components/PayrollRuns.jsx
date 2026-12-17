@@ -257,6 +257,7 @@ export default function PayrollRuns({ staff, profiles }) {
 
   async function finalise() {
     if (!context.loaded) { setError('Attendance, leave and ABSENT data for this run did not load. Reload the page before finalising.'); return }
+    if (absenceChanges.length) { setError('ABSENT records changed since this run was calculated. Click Recalculate before finalising.'); return }
     const blocked = items.filter((i) => i.blocked)
     if (blocked.length) { setError(`${blocked.length} payslip(s) are blocked. Fix them before finalising.`); return }
     const unverified = context.holidays.filter((h) => !h.verified)
