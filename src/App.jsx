@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, Banknote, Building2, Calculator, CalendarDays, LogOut, ShieldCheck, Users, Wallet } from 'lucide-react'
+import { AlertCircle, ArrowRight, Banknote, Briefcase, Building2, Calculator, CalendarDays, LogOut, ShieldCheck, Users, Wallet } from 'lucide-react'
 import { isSupabaseConfigured, loadAdminProfile, supabase } from './lib/supabase'
 import { Badge, Button, Card, Field, Input, Logo } from './components/ui'
 import SalaryProfiles from './components/SalaryProfiles'
@@ -7,6 +7,7 @@ import PayrollRuns from './components/PayrollRuns'
 import PublicHolidays from './components/PublicHolidays'
 import CompanySettings from './components/CompanySettings'
 import MealLedger from './components/MealLedger'
+import HrContracts from './components/HrContracts'
 
 function AuthScreen({ initialError = '', onLogin }) {
   const [form, setForm] = useState({ email: '', password: '' })
@@ -46,6 +47,7 @@ const NAV = [
   { id: 'overview', label: 'Overview', icon: Banknote },
   { id: 'staff', label: 'Salary profiles', icon: Users },
   { id: 'runs', label: 'Payroll runs', icon: Calculator },
+  { id: 'hr', label: 'HR', icon: Briefcase },
   { id: 'meal', label: 'Meal money', icon: Wallet },
   { id: 'holidays', label: 'Public holidays', icon: CalendarDays },
   { id: 'company', label: 'Company', icon: Building2 },
@@ -96,6 +98,7 @@ function Shell({ admin, onSignOut }) {
       {active === 'overview' && <Overview staff={staff} profiles={profiles} setActive={setActive} />}
       {active === 'staff' && <SalaryProfiles staff={staff} profiles={profiles} onProfileSaved={saveProfile} />}
       {active === 'runs' && <PayrollRuns staff={staff} profiles={profiles} />}
+      {active === 'hr' && <HrContracts staff={staff} profiles={profiles} />}
       {active === 'meal' && <MealLedger />}
       {active === 'holidays' && <PublicHolidays />}
       {active === 'company' && <CompanySettings />}
