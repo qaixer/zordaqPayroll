@@ -23,8 +23,9 @@ Deno.serve(async (req) => {
 
   let payload: { emails?: unknown }
   try { payload = await req.json() } catch { return json(400, { error: 'invalid JSON' }) }
-  const emails = Array.isArray(payload?.emails) ? payload.emails.slice(0, 200) : null
+  const emails = Array.isArray(payload?.emails) ? payload.emails : null
   if (!emails) return json(400, { error: 'emails[] required' })
+  if (emails.length > 200) return json(413, { error: 'max 200 emails per call' })
 
   const rows = []
   const unparsed: string[] = []
@@ -44,6 +45,8 @@ Deno.serve(async (req) => {
     if (error) return json(500, { error: 'save failed' })
     saved = data?.length ?? 0
   }
+  // stored_ids = Gmail ids now in the ledger (new or already there). The Apps Script trashes only these.
   // Only ids and counts are returned: no amounts or names, so nothing sensitive reaches logs.
-  return json(200, { received: emails.length, parsed: rows.length, saved, skipped_duplicates: rows.length - saved, unparsed })
+  const stored_ids = rows.map((row) => row.source_ref)
+  return json(200, { received: emails.length, parsed: rows.length, saved, skipped_duplicates: rows.length - saved, unparsed, stored_ids })
 })
