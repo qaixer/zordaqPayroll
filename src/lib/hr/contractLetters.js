@@ -424,3 +424,12 @@ export function toContractLetterRow({ choice, lang, letterDate, rendered, fields
 }
 
 export { REF_TOKEN }
+
+/** Job template (payroll_hr_job_templates) -> offer letter fields in the letter's language. */
+export function templateValues(template, lang) {
+  if (!template) return {}
+  return {
+    job_title: lang === 'en' ? (template.title_en || template.title_ms) : template.title_ms,
+    duties: lang === 'en' ? (template.duties_en || '') : (template.duties_ms || ''),
+  }
+}

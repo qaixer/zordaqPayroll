@@ -11,6 +11,8 @@ const TABLE_LABEL = {
   payroll_hr_cases: 'Disciplinary case',
   payroll_hr_case_events: 'Case step',
   payroll_hr_documents: 'Document',
+  payroll_hr_letters: 'Letter',
+  payroll_hr_job_templates: 'Job template',
 }
 const ACTION_TONE = { INSERT: 'green', UPDATE: 'blue', DELETE: 'red' }
 const NOISE = new Set(['updated_at', 'updated_by', 'created_at', 'created_by', 'id', 'staff_id'])
@@ -61,7 +63,7 @@ export default function HrAudit({ staff }) {
     {loaded && rows.length === 0 ? <div className="mt-4"><Empty icon={History} title="No changes" text="Nothing recorded for this filter." /></div> : <div className="mt-4 grid gap-2">{rows.map((r) => {
       const changes = auditChanges(r)
       return <details key={r.id} className="rounded-2xl border border-white/10 bg-white/[.02] p-3 text-sm">
-        <summary className="flex cursor-pointer flex-wrap items-center gap-2"><span className="text-slate-400">{fmtTime(r.changed_at)}</span><Badge tone={ACTION_TONE[r.action]}>{r.action}</Badge><span className="font-bold text-white">{TABLE_LABEL[r.table_name] || r.table_name}</span><span className="text-slate-300">{name(personById[r.staff_id])}</span><span className="text-xs text-slate-500">by {r.changed_by ? name(personById[r.changed_by]) : 'system / Supabase'}</span></summary>
+        <summary className="flex cursor-pointer flex-wrap items-center gap-2"><span className="text-slate-400">{fmtTime(r.changed_at)}</span><Badge tone={ACTION_TONE[r.action]}>{r.action}</Badge><span className="font-bold text-white">{TABLE_LABEL[r.table_name] || r.table_name}</span>{r.staff_id && <span className="text-slate-300">{name(personById[r.staff_id])}</span>}<span className="text-xs text-slate-500">by {r.changed_by ? name(personById[r.changed_by]) : 'system / Supabase'}</span></summary>
         {changes.length ? <ul className="mt-2 grid gap-0.5 break-all text-xs text-slate-400">{changes.map((c) => <li key={c}>{c}</li>)}</ul> : <div className="mt-2 text-xs text-slate-500">No field changes.</div>}
       </details>
     })}</div>}

@@ -606,3 +606,5 @@ Alasan keputusan: [alasan dari rekod kes]
 - Offer letter: skop tugas pilihan. Jika diisi, klausa 2 "Skop Tugas: Tugas tuan/puan adalah seperti di Lampiran A, dan tugas lain yang munasabah berkaitan jawatan seperti diarahkan oleh pihak pengurusan dari semasa ke semasa." ditambah, dan Lampiran A (senarai tugas + baris tugas lain yang munasabah + tandatangan pekerja) dicetak selepas akuan penerimaan.
 - Penamatan s15(2) guna ayat: "tuan/puan disifatkan telah memecahkan kontrak perkhidmatan di bawah Seksyen 15(2) Akta Kerja 1955". Maksud s15(2) (tidak hadir > 2 hari bekerja berturut-turut tanpa cuti dan tanpa alasan munasabah yang dimaklumkan) `[PERLU SEMAK]`: ayat surat belum dibandingkan perkataan demi perkataan dengan teks Akta 265 terkini.
 - No. rujukan `HR/<tahun>/<nnn>` diberi oleh database bila surat disimpan. Surat disimpan append-only; silap = void dengan sebab, jana semula.
+
+> Templat jawatan: senarai tugas per jawatan disimpan dalam `payroll_hr_job_templates` (HR → Job templates) dan boleh dipilih dalam borang offer letter. Templat awal adalah draf; semak ikut kerja sebenar bengkel.

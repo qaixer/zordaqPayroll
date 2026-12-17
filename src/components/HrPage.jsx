@@ -1,14 +1,16 @@
 import { useState } from 'react'
-import { Briefcase, FileText, Gavel, History } from 'lucide-react'
+import { Briefcase, ClipboardList, FileText, Gavel, History } from 'lucide-react'
 import HrContracts from './HrContracts'
 import HrDiscipline from './HrDiscipline'
 import HrDocuments from './HrDocuments'
 import HrAudit from './HrAudit'
+import HrJobTemplates from './HrJobTemplates'
 
 const TABS = [
   { id: 'contracts', label: 'Contracts', icon: Briefcase },
   { id: 'discipline', label: 'Discipline', icon: Gavel },
   { id: 'documents', label: 'Documents', icon: FileText },
+  { id: 'templates', label: 'Job templates', icon: ClipboardList },
   { id: 'audit', label: 'Audit log', icon: History },
 ]
 
@@ -19,6 +21,7 @@ export default function HrPage({ staff, profiles }) {
     {tab === 'contracts' && <HrContracts staff={staff} profiles={profiles} />}
     {tab === 'discipline' && <HrDiscipline staff={staff} profiles={profiles} />}
     {tab === 'documents' && <HrDocuments staff={staff} />}
+    {tab === 'templates' && <HrJobTemplates />}
     {tab === 'audit' && <HrAudit staff={staff} />}
   </div>
 }

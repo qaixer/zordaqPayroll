@@ -1,7 +1,7 @@
 // Run: node src/lib/hr/contractLetters.test.js
 import assert from 'node:assert/strict'
 import { REF_TOKEN } from './letters.js'
-import { clock, contractLetterChoices, dutyLines, contractLetterFields, defaultContractFields, renderContractLetter, rm, toContractLetterRow } from './contractLetters.js'
+import { clock, contractLetterChoices, dutyLines, templateValues, contractLetterFields, defaultContractFields, renderContractLetter, rm, toContractLetterRow } from './contractLetters.js'
 
 let passed = 0
 function test(name, fn) {
@@ -85,6 +85,20 @@ test('offer letter duties: optional Appendix A after the acceptance, clause numb
   const en = render(choice, c, { lang: 'en', fields: { ...base, notice_probation: '2 weeks', duties: 'Periodic servicing' } })
   assert.ok(en.body.includes('2. Scope of Duties: Your duties are as set out in Appendix A'))
   assert.ok(en.body.includes('APPENDIX A: SCOPE OF DUTIES (MEKANIK)\n\nThe main duties of this position include:\n\n1. Periodic servicing\n2. Other reasonable duties'))
+})
+
+test('job template fills job title and duties in the letter language', () => {
+  const t = { title_ms: 'Mekanik', title_en: 'Mechanic', duties_ms: 'Servis berkala\nBaiki enjin', duties_en: 'Periodic servicing' }
+  assert.deepEqual(templateValues(t, 'ms'), { job_title: 'Mekanik', duties: 'Servis berkala\nBaiki enjin' })
+  assert.deepEqual(templateValues(t, 'en'), { job_title: 'Mechanic', duties: 'Periodic servicing' })
+  assert.deepEqual(templateValues({ title_ms: 'Pembantu Mekanik', title_en: null, duties_ms: 'Bantu', duties_en: '' }, 'en'), { job_title: 'Pembantu Mekanik', duties: '' })
+  assert.deepEqual(templateValues(null, 'ms'), {})
+  const c = con()
+  const choice = contractLetterChoices(c)[0]
+  const r = render(choice, c, { fields: { ...templateValues(t, 'ms'), notice_probation: '2 minggu', accept_by: '2026-12-31' } })
+  assert.equal(r.subject, 'TAWARAN PEKERJAAN SEBAGAI MEKANIK')
+  assert.ok(r.body.includes('LAMPIRAN A: SKOP TUGAS (MEKANIK)'))
+  assert.ok(r.body.includes('1. Servis berkala\n2. Baiki enjin\n3. Tugas lain'))
 })
 
 test('offer letter, fixed-term (EN): contract clause with the recorded reason, no probation', () => {
