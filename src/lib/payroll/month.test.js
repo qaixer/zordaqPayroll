@@ -1,7 +1,8 @@
 // Run: node src/lib/payroll/month.test.js
 import assert from 'node:assert/strict'
-import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, defaultPayDate, employedInMonth, monthRange, pcbYearToDate, previousMonth, summarizeAbsences, summarizeAttendance } from './month.js'
+import { buildEngineInput, countUplDays, daysNotEmployed, defaultAdjustments, defaultPayDate, detectHolidayPayForfeits, employedInMonth, forfeitedHolidayDates, holidayWindow, monthRange, pcbYearToDate, previousMonth, summarizeAbsences, summarizeAttendance } from './month.js'
 import { janaSlipTeks, keJson, kiraPayroll } from './payroll_engine.js'
+import { payslipHtml } from './payslip.js'
 
 let passed = 0
 function test(name, fn) {
@@ -70,9 +71,10 @@ test('end to end: attendance -> engine input -> payslip', () => {
   assert.equal(input.jam_ot_biasa, 1) // 10h - 1h break - 8h
   assert.equal(input.status_perkahwinan, 'bujang') // spouse has income -> no spouse relief
   const result = keJson(kiraPayroll(input))
-  assert.equal(result.kadar.hrp, '12.50')
-  assert.equal(result.pendapatan.ot_hari_biasa, '18.75') // 1h x 12.50 x 1.5
-  assert.equal(result.pendapatan.tolak_upl, '86.67') // 2600 / 30
+  // Wages = basic 2600 + fixed allowance 200 = 2800: ORP 2800 / 26 = 107.69, HRP / 8h = 13.46
+  assert.equal(result.kadar.hrp, '13.46')
+  assert.equal(result.pendapatan.ot_hari_biasa, '20.19') // 1h x 13.46 x 1.5
+  assert.equal(result.pendapatan.tolak_upl, '93.33') // (2600 + 200) / 30, allowance pro-rated too
 })
 
 test('official PCB with year-to-date from earlier finalised months', () => {
@@ -192,7 +194,7 @@ test('ABSENT + UPL on different dates: two separate lines', () => {
   const r = slipFor({ month: '2027-02', variablesMonth: '2027-01', uplDays: countUplDays(leaves, 'a', '2027-01'), absentDays: s.days })
   assert.equal(r.pendapatan.tolak_upl, '64.52')
   assert.equal(r.pendapatan.tolak_absent, '64.52')
-  assert.equal(r.pendapatan.gaji_pokok_terlaras, '1870.96')
+  assert.equal(r.pendapatan.wages_terlaras, '1870.96')
 })
 
 test('same date in UPL and ABSENT: counted once (as UPL) and listed in problems', () => {
@@ -235,13 +237,13 @@ test('new joiner / leaver mid month: ABSENT outside employment dates ignored', (
   // Joiner (10 Nov): Dec pay month is a full month, 1 ABSENT day from Nov deducted at 2000 / 30
   const joiner = slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: 1, profile: { ...base, date_joined: '2026-11-10' } })
   assert.equal(joiner.pendapatan.tolak_absent, '66.67')
-  assert.equal(joiner.pendapatan.gaji_pokok_terlaras, '1933.33')
+  assert.equal(joiner.pendapatan.wages_terlaras, '1933.33')
 })
 
 test('leaver: deduction above basic salary cannot be taken, warning shown', () => {
   // Left 20 Nov: Dec basic is fully pro-rated away, so the Nov ABSENT cannot be deducted in the Dec run.
   const r = slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: 1, profile: { ...base, date_left: '2026-11-20' } })
-  assert.equal(r.pendapatan.gaji_pokok_terlaras, '0.00')
+  assert.equal(r.pendapatan.wages_terlaras, '0.00')
   assert.ok(r.amaran.some((a) => a.includes('tidak dapat ditolak') && a.includes('66.67')))
   // No warning for a normal ABSENT deduction
   assert.ok(!slipFor({ month: '2026-12', variablesMonth: '2026-11', absentDays: 2 }).amaran.some((a) => a.includes('tidak dapat ditolak')))
@@ -264,6 +266,175 @@ test('payslip text shows ABSENT as its own line only when present', () => {
   assert.ok(withAbsent.includes('Tolak ABSENT'))
   const without = janaSlipTeks(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, adjustments: noAdj, variablesMonth: '2026-11' })))
   assert.ok(!without.includes('Tolak ABSENT'))
+})
+
+console.log('\ns60D(2) holiday pay forfeit')
+// Nov 2026: Sat 7, Sun 8, Mon 9, Tue 10, Wed 11, Thu 12, Fri 13. 31 Dec 2026 = Thu, 1 Jan 2027 = Fri.
+const ph = (...dates) => dates.map((holiday_date) => ({ holiday_date, name: `PH ${holiday_date}` }))
+const detect = (opts) => detectHolidayPayForfeits({ staffId: 'a', month: '2026-11', ...opts })
+const forfeitSlip = ({ profile = base, ticked = [], detected = ticked, month = '2026-12', variablesMonth = '2026-11' } = {}) => keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile, month, uplDays: 0, forfeitableHolidays: detected, adjustments: { ...noAdj, cuti_umum_hilang: ticked }, variablesMonth })))
+
+test('ABSENT on Saturday before a Monday public holiday is flagged', () => {
+  const r = detect({ absences: [absent('a', '2026-11-07')], holidays: ph('2026-11-09') })
+  assert.deepEqual(r.dates, ['2026-11-09'])
+  assert.deepEqual(r.flags[0].absent_dates, ['2026-11-07'])
+  assert.equal(r.flags[0].name, 'PH 2026-11-09')
+})
+
+test('ABSENT after a 3-day Raya block flags all three; ticked = 3 x ORP', () => {
+  const r = detect({ absences: [absent('a', '2026-11-13')], holidays: ph('2026-11-10', '2026-11-11', '2026-11-12') })
+  assert.deepEqual(r.dates, ['2026-11-10', '2026-11-11', '2026-11-12'])
+  const slip = forfeitSlip({ ticked: r.dates })
+  assert.equal(slip.kadar.orp, '76.92')
+  assert.equal(slip.pendapatan.hari_cuti_umum_hilang, '3')
+  assert.equal(slip.pendapatan.tolak_cuti_umum_hilang, '230.76') // 76.92 x 3
+  assert.equal(slip.pendapatan.gaji_kasar, '1769.24')
+})
+
+test('forfeit lowers gross and EPF/SOCSO/EIS/PCB like UPL of the same amount', () => {
+  const slip = forfeitSlip({ ticked: ['2026-11-10', '2026-11-11', '2026-11-12'] })
+  const full = forfeitSlip()
+  assert.ok(Number(slip.potongan_pekerja.kwsp) < Number(full.potongan_pekerja.kwsp))
+  assert.equal(slip.asas_caruman.kwsp, slip.pendapatan.gaji_kasar)
+  assert.equal(slip.asas_caruman.perkeso_sip, slip.pendapatan.gaji_kasar)
+  assert.equal(slip.potongan_pekerja.kwsp, '196.00') // 1769.24 -> band up to 1780 x 11% = 195.80, rounded up to RM196
+})
+
+test('Approved UPL/MC/AL before the holiday is not absence: no flag', () => {
+  const leaves = [{ staff_id: 'a', type: 'UPL', status: 'Approved', start_date: '2026-11-07', end_date: '2026-11-07' }, { staff_id: 'a', type: 'MC', status: 'Approved', start_date: '2026-11-13', end_date: '2026-11-13' }]
+  const r = detect({ absences: [absent('a', '2026-11-13')], leaves, holidays: ph('2026-11-09', '2026-11-12') })
+  assert.deepEqual(r.dates, [])
+})
+
+test('staff who clocked in on a holiday is not flagged for that day', () => {
+  const attendance = [{ staff_id: 'a', ...rec('2026-11-11', '09:00', '18:00')[0] }]
+  const r = detect({ absences: [absent('a', '2026-11-13')], attendance, holidays: ph('2026-11-10', '2026-11-11', '2026-11-12') })
+  assert.deepEqual(r.dates, ['2026-11-10', '2026-11-12'])
+})
+
+test('wages above RM4,000, not manual: forfeit still applies (s60D(2) not excluded by First Schedule 1A)', () => {
+  const profile = { ...base, basic_salary: '5000', is_manual_worker: false }
+  const slip = forfeitSlip({ profile, ticked: ['2026-11-09'] })
+  assert.equal(slip.kadar.layak_ot, false)
+  assert.equal(slip.pendapatan.tolak_cuti_umum_hilang, '192.31') // 5000 / 26
+})
+
+test('month boundary: ABSENT 31 Dec, public holiday 1 Jan', () => {
+  const opts = { absences: [absent('a', '2026-12-31')], holidays: ph('2027-01-01') }
+  assert.deepEqual(detect({ ...opts, month: '2027-01' }).dates, ['2027-01-01'])
+  assert.deepEqual(detect({ ...opts, month: '2026-12' }).dates, []) // the holiday is settled in January's run
+  assert.deepEqual(holidayWindow('2027-01'), { from: '2026-12-18', to: '2027-02-14' })
+})
+
+test('block across months: each month deducts only its own dates', () => {
+  // Mon 30 Nov + Tue 1 Dec, ABSENT Wed 2 Dec
+  const opts = { absences: [absent('a', '2026-12-02')], holidays: ph('2026-11-30', '2026-12-01') }
+  assert.deepEqual(detect({ ...opts, month: '2026-11' }).dates, ['2026-11-30'])
+  assert.deepEqual(detect({ ...opts, month: '2026-12' }).dates, ['2026-12-01'])
+})
+
+test('not ticked: paid in full', () => {
+  const slip = forfeitSlip({ detected: ['2026-11-09'], ticked: [] })
+  assert.equal(slip.pendapatan.tolak_cuti_umum_hilang, '0.00')
+  assert.equal(slip.pendapatan.gaji_kasar, '2000.00')
+  assert.ok(!janaSlipTeks(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, adjustments: noAdj, variablesMonth: '2026-11' }))).includes('s60D(2)'))
+})
+
+test('ticked dates that were not detected are ignored', () => {
+  assert.deepEqual(forfeitedHolidayDates({ cuti_umum_hilang: ['2026-11-09', '2026-11-20', '2026-11-09'] }, ['2026-11-09']), ['2026-11-09'])
+  assert.deepEqual(forfeitedHolidayDates({}, ['2026-11-09']), [])
+  assert.equal(forfeitSlip({ detected: [], ticked: ['2026-11-09'] }).pendapatan.tolak_cuti_umum_hilang, '0.00')
+})
+
+test('a Sunday inside the block does not break it', () => {
+  // Sat 7 + Mon 9 holidays, Sun 8 rest day. ABSENT Tue 10 (after) or Fri 6 (before) flags both.
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-10')], holidays: ph('2026-11-07', '2026-11-09') }).dates, ['2026-11-07', '2026-11-09'])
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-06')], holidays: ph('2026-11-07', '2026-11-09') }).dates, ['2026-11-07', '2026-11-09'])
+})
+
+test('only the working day IMMEDIATELY before/after counts', () => {
+  // ABSENT Fri 6, present Sat 7, holiday Mon 9
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-06')], holidays: ph('2026-11-09') }).dates, [])
+})
+
+test('ABSENT that is not deducted (clock-in, outside employment) does not flag', () => {
+  const attendance = [{ staff_id: 'a', ...rec('2026-11-07', '09:00', '18:00')[0] }]
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-07')], attendance, holidays: ph('2026-11-09') }).dates, [])
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-07')], holidays: ph('2026-11-09'), profile: { date_joined: '2026-11-08' } }).dates, [])
+  // Holiday outside employment (left before it) is not flagged either
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-07')], holidays: ph('2026-11-09'), profile: { date_left: '2026-11-08' } }).dates, [])
+})
+
+test('holiday listed on a Sunday is not flagged; its substitute day is', () => {
+  // Sun 8 holiday, Mon 9 substitute, ABSENT Tue 10
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-10')], holidays: ph('2026-11-08', '2026-11-09') }).dates, ['2026-11-09'])
+})
+
+test('other staff ABSENT does not flag', () => {
+  assert.deepEqual(detect({ absences: [absent('b', '2026-11-07')], holidays: ph('2026-11-09') }).dates, [])
+})
+
+test('payslip text shows the s60D(2) line only when ticked', () => {
+  const text = janaSlipTeks(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, forfeitableHolidays: ['2026-11-09'], adjustments: { ...noAdj, cuti_umum_hilang: ['2026-11-09'] }, variablesMonth: '2026-11' })))
+  assert.ok(text.includes('Tolak cuti umum s60D(2) (1 hari)'))
+})
+
+test('printed payslip shows the s60D(2) line with dates only when ticked', () => {
+  const adjustments = { ...noAdj, cuti_umum_hilang: ['2026-11-09'] }
+  const inputs = buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, forfeitableHolidays: ['2026-11-09'], adjustments, variablesMonth: '2026-11' })
+  const result = keJson(kiraPayroll(inputs))
+  const args = { person: { full_name: 'A' }, profile: base, period: '2026-12-01', payDate: '2026-12-28', company: {} }
+  const html = payslipHtml({ ...args, item: { result, inputs: { ...inputs, adjustments }, attendance_summary: { holiday_forfeit: { dates: ['2026-11-09'] } } } })
+  assert.ok(html.includes('Less: holiday pay forfeited – s60D(2) (1 day(s): 9 Nov)'))
+  const plain = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: base, month: '2026-12', uplDays: 0, adjustments: noAdj, variablesMonth: '2026-11' })))
+  assert.ok(!payslipHtml({ ...args, item: { result: plain, inputs: { adjustments: noAdj } } }).includes('s60D(2)'))
+})
+
+console.log('\nWages = basic + fixed allowance')
+const withAllowance = { ...base, basic_salary: '3800', fixed_allowance: '300', working_hours_per_day: '7.5' }
+const wagesSlip = (profile, extra = {}) => keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile, month: '2026-12', uplDays: 0, adjustments: { ...noAdj, ...extra }, variablesMonth: '2026-11' })))
+
+test('ORP/HRP use basic + fixed allowance', () => {
+  const r = wagesSlip({ ...withAllowance, is_manual_worker: true })
+  assert.equal(r.kadar.asas_wages, '4100.00')
+  assert.equal(r.kadar.orp, '157.69') // 4100 / 26
+  assert.equal(r.kadar.hrp, '21.03') // / 7.5
+})
+
+test('basic RM3,800 + allowance RM300, not manual: above RM4,000, no statutory OT', () => {
+  const r = wagesSlip({ ...withAllowance, is_manual_worker: false }, { jam_ot_biasa: 10 })
+  assert.equal(r.kadar.layak_ot, false)
+  assert.equal(r.pendapatan.ot_hari_biasa, '0.00')
+  assert.ok(r.amaran.some((a) => a.includes('gaji pokok + elaun tetap') && a.includes('4,100.00')))
+  // Same basic without the allowance stays within the limit
+  assert.equal(wagesSlip({ ...withAllowance, fixed_allowance: '0', is_manual_worker: false }).kadar.layak_ot, true)
+})
+
+test('manual worker with allowance: OT at the wages HRP', () => {
+  const r = wagesSlip({ ...withAllowance, is_manual_worker: true }, { jam_ot_biasa: 10 })
+  assert.equal(r.pendapatan.ot_hari_biasa, '315.45') // 10 x 21.03 x 1.5
+})
+
+test('s60D(2) forfeit uses basic + allowance ORP', () => {
+  const r = forfeitSlip({ profile: { ...withAllowance, is_manual_worker: true }, ticked: ['2026-11-09'] })
+  assert.equal(r.pendapatan.tolak_cuti_umum_hilang, '157.69')
+})
+
+test('s18A pro-rata includes the fixed allowance (UPL, joiner)', () => {
+  // Pay month Jan 2027 (31 days), variables Dec 2026 (31 days), UPL 2 days: 4100 / 31 x 2
+  const upl = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: withAllowance, month: '2027-01', uplDays: 2, adjustments: noAdj, variablesMonth: '2026-12' })))
+  assert.equal(upl.pendapatan.tolak_upl, '264.52')
+  assert.equal(upl.pendapatan.gaji_kasar, '3835.48')
+  // Joins 16 Jan 2027: 15 days not employed, paid 4100 / 31 x 16
+  const joiner = keJson(kiraPayroll(buildEngineInput({ person: { full_name: 'A' }, profile: { ...withAllowance, date_joined: '2027-01-16' }, month: '2027-01', uplDays: 0, adjustments: noAdj, variablesMonth: '2026-12' })))
+  assert.equal(joiner.pendapatan.tolak_masuk_keluar, '1983.87')
+  assert.equal(joiner.pendapatan.gaji_kasar, '2116.13')
+})
+
+test('no allowance: results unchanged (ORP = basic / 26)', () => {
+  const r = wagesSlip(base)
+  assert.equal(r.kadar.orp, '76.92')
+  assert.equal(r.pendapatan.gaji_kasar, '2000.00')
 })
 
 console.log(`\n${passed} tests passed`)

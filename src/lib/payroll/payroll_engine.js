@@ -149,30 +149,35 @@ export function kiraKwsp(gajiKwsp) {
 // 3. PELARASAN KEHADIRAN, CUTI & KERJA HARI REHAT / CUTI UMUM
 // ==============================================================================
 /**
- * Pelarasan gaji bagi:
+ * Pelarasan gaji bulanan. Asas = "wages" bulanan (gaji pokok + elaun tetap, Akta Kerja s2 / s18A),
+ * jadi elaun tetap diprorata sekali (keputusan Paan, 17 Dis 2026):
  * - Kemasukan / penamatan pertengahan bulan
  * - Cuti tanpa gaji (UPL)
  * - Tidak hadir tanpa kebenaran (ABSENT, s18A): gaji tidak diperoleh, formula sama dengan UPL,
  *   baris berasingan. Bukan potongan s24.
+ * - Hilang bayaran cuti umum (s60D(2)): ORP x hari cuti umum yang ditanda admin. Baris berasingan.
  * - Penukaran baki cuti tahunan kepada wang tunai (berdasarkan ORP)
  */
-export function kiraPelarasanKehadiranDanCuti({ gajiPokok, jumlahHariBulan, orp, hariTidakBekerjaMasukKeluar = 0, hariUpl = SIFAR, hariAbsent = SIFAR, bakiCutiTahunanTunai = SIFAR }) {
+export function kiraPelarasanKehadiranDanCuti({ wagesBulanan, jumlahHariBulan, orp, hariTidakBekerjaMasukKeluar = 0, hariUpl = SIFAR, hariAbsent = SIFAR, hariCutiUmumHilang = SIFAR, bakiCutiTahunanTunai = SIFAR }) {
   const hariBulan = D(jumlahHariBulan)
   const hariMasukKeluar = D(Math.max(0, hariTidakBekerjaMasukKeluar))
   const upl = max(SIFAR, hariUpl)
   const absent = max(SIFAR, hariAbsent)
+  const cutiUmumHilang = max(SIFAR, hariCutiUmumHilang)
   const alTunai = max(SIFAR, bakiCutiTahunanTunai)
 
-  const tolakMasukKeluar = bundar(gajiPokok.div(hariBulan).mul(hariMasukKeluar))
-  const tolakUpl = bundar(gajiPokok.div(hariBulan).mul(upl))
-  const tolakAbsent = bundar(gajiPokok.div(hariBulan).mul(absent))
+  const tolakMasukKeluar = bundar(wagesBulanan.div(hariBulan).mul(hariMasukKeluar))
+  const tolakUpl = bundar(wagesBulanan.div(hariBulan).mul(upl))
+  const tolakAbsent = bundar(wagesBulanan.div(hariBulan).mul(absent))
+  // ORP yang tertera dalam slip x hari, supaya staff boleh semak sendiri.
+  const tolakCutiUmumHilang = bundar(orp.mul(cutiUmumHilang))
   const bayaranEncashmentAl = bundar(alTunai.mul(orp))
-  const bakiSebelumHad = bundar(gajiPokok.minus(tolakMasukKeluar).minus(tolakUpl).minus(tolakAbsent))
-  const gajiPokokTerlaras = max(SIFAR, bakiSebelumHad)
-  // Bahagian potongan yang tidak dapat ditolak kerana gaji pokok sudah habis (cth. staff berhenti).
+  const bakiSebelumHad = bundar(wagesBulanan.minus(tolakMasukKeluar).minus(tolakUpl).minus(tolakAbsent).minus(tolakCutiUmumHilang))
+  const wagesTerlaras = max(SIFAR, bakiSebelumHad)
+  // Bahagian potongan yang tidak dapat ditolak kerana gaji bulanan sudah habis (cth. staff berhenti).
   const tidakDapatDitolak = bakiSebelumHad.lt(SIFAR) ? bakiSebelumHad.neg() : SIFAR
 
-  return { tolakMasukKeluar, tolakUpl, tolakAbsent, gajiPokokTerlaras, bayaranEncashmentAl, tidakDapatDitolak }
+  return { tolakMasukKeluar, tolakUpl, tolakAbsent, tolakCutiUmumHilang, wagesTerlaras, bayaranEncashmentAl, tidakDapatDitolak }
 }
 
 /**
@@ -257,10 +262,12 @@ export function kiraPcbAnggaran(gajiKasarBulanan, kwspPekerja, statusPerkahwinan
 /**
  * Input (nama medan sama seperti versi Python):
  *   nama, gaji_pokok, jumlah_hari_bulan, jam_kerja_sehari = 8,
- *   hari_tidak_bekerja_masuk_keluar = 0, hari_upl = 0, hari_absent = 0, baki_cuti_tahunan_tunai = 0,
+ *   hari_tidak_bekerja_masuk_keluar = 0, hari_upl = 0, hari_absent = 0, hari_cuti_umum_hilang = 0,
+ *   baki_cuti_tahunan_tunai = 0,
  *   jam_ot_biasa = 0, jam_normal_hari_rehat = 0, jam_ot_hari_rehat = 0,
  *   hari_kerja_cuti_umum = 0 (atau jam_normal_cuti_umum lama), jam_ot_cuti_umum = 0,
- *   elaun_tetap = 0, elaun_lain_atau_bonus = 0, potongan_lain = 0,
+ *   elaun_tetap = 0 (masuk "wages": ORP, had RM4,000, prorata), elaun_lain_atau_bonus = 0 (di luar ORP/had),
+ *   potongan_lain = 0,
  *   pekerja_manual = false, layak_perkeso = true, layak_sip = true, layak_kwsp = true,
  *   kategori_perkeso = 1 (bawah 60 tahun) | 2 (60 tahun ke atas),
  *   status_perkahwinan = 'bujang', anak_layak_pelepasan = 0
@@ -275,6 +282,7 @@ export function kiraPayroll(input) {
     hari_tidak_bekerja_masuk_keluar = 0,
     hari_upl = 0,
     hari_absent = 0,
+    hari_cuti_umum_hilang = 0,
     baki_cuti_tahunan_tunai = 0,
     jam_ot_biasa = 0,
     jam_normal_hari_rehat = 0,
@@ -315,6 +323,7 @@ export function kiraPayroll(input) {
   const potLain = toDec(potongan_lain)
   const upl = toDec(hari_upl)
   const absent = toDec(hari_absent)
+  const cutiUmumHilang = toDec(hari_cuti_umum_hilang)
   const jamOtBiasa = toDec(jam_ot_biasa)
   // Hari rehat: satu nilai jam, atau senarai jam setiap hari rehat yang bekerja (lebih tepat).
   const jamNormalRehatHarian = (Array.isArray(jam_normal_hari_rehat) ? jam_normal_hari_rehat : [jam_normal_hari_rehat]).map((jam) => toDec(jam))
@@ -345,29 +354,33 @@ export function kiraPayroll(input) {
   if (absent.gt(SIFAR) && upl.plus(absent).gt(hariBulan)) amaran.push('Hari UPL + ABSENT melebihi bilangan hari dalam bulan.')
 
   // --- Kadar asas ---
-  const orp = bundar(gp.div(CONFIG.PEMBAHAGI_ORP)) // Ordinary Rate of Pay (sehari)
+  // "Wages" bulanan = gaji pokok + elaun tetap (Akta Kerja s2, s60I(1)(a)). Bonus / elaun lain tidak termasuk.
+  const asasWages = bundar(gp.plus(elaunTetap))
+  const orp = bundar(asasWages.div(CONFIG.PEMBAHAGI_ORP)) // Ordinary Rate of Pay (sehari), s60I(1A)
   const hrp = bundar(orp.div(jamSehari)) // Hourly Rate of Pay
 
   // --- Pelarasan kehadiran & cuti ---
   const pelarasan = kiraPelarasanKehadiranDanCuti({
-    gajiPokok: gp,
+    wagesBulanan: asasWages,
     jumlahHariBulan: hariBulan,
     orp,
     hariTidakBekerjaMasukKeluar: Number(hari_tidak_bekerja_masuk_keluar) || 0,
     hariUpl: upl,
     hariAbsent: absent,
+    hariCutiUmumHilang: cutiUmumHilang,
     bakiCutiTahunanTunai: toDec(baki_cuti_tahunan_tunai),
   })
 
   if (pelarasan.tidakDapatDitolak.gt(SIFAR)) {
-    amaran.push(`Potongan masuk/keluar + UPL + ABSENT melebihi gaji pokok; ${formatRm(pelarasan.tidakDapatDitolak)} tidak dapat ditolak bulan ini. Semak dan uruskan secara manual.`)
+    amaran.push(`Potongan masuk/keluar + UPL + ABSENT + cuti umum s60D(2) melebihi gaji bulanan (pokok + elaun tetap); ${formatRm(pelarasan.tidakDapatDitolak)} tidak dapat ditolak bulan ini. Semak dan uruskan secara manual.`)
   }
 
   // --- Kelayakan & bayaran OT ---
-  const layakOt = Boolean(pekerja_manual) || gp.lte(CONFIG.HAD_KELAYAKAN_OT_RM)
+  // Had Jadual Pertama para 1A guna "wages" (para 3: tolak komisen, elaun sara hidup dan OT) = pokok + elaun tetap.
+  const layakOt = Boolean(pekerja_manual) || asasWages.lte(CONFIG.HAD_KELAYAKAN_OT_RM)
   const adaOt = jumlahJamOt.gt(0) || jamNormalRehat.gt(0) || hariKerjaUmum.gt(0)
   if (!layakOt && adaOt) {
-    amaran.push(`Pekerja tidak layak OT statutori (gaji > ${formatRm(CONFIG.HAD_KELAYAKAN_OT_RM)} dan bukan pekerja manual). Bayaran OT tidak dikira; bayar mengikut kontrak jika ada.`)
+    amaran.push(`Pekerja tidak layak OT statutori (wages: gaji pokok + elaun tetap ${formatRm(asasWages)} > ${formatRm(CONFIG.HAD_KELAYAKAN_OT_RM)} dan bukan pekerja manual). Bayaran OT tidak dikira; bayar mengikut kontrak jika ada.`)
   }
   const bayaranOtBiasa = layakOt ? bundar(jamOtBiasa.mul(hrp).mul(CONFIG.KADAR_OT_BIASA)) : SIFAR
   const bayaranRehatUmum = layakOt
@@ -376,14 +389,14 @@ export function kiraPayroll(input) {
   const jumlahOt = bundar(bayaranOtBiasa.plus(bayaranRehatUmum))
 
   // --- Gaji kasar ---
-  const gajiKasar = bundar(pelarasan.gajiPokokTerlaras.plus(elaunTetap).plus(elaunLain).plus(jumlahOt).plus(pelarasan.bayaranEncashmentAl))
+  const gajiKasar = bundar(pelarasan.wagesTerlaras.plus(elaunLain).plus(jumlahOt).plus(pelarasan.bayaranEncashmentAl))
 
   // --- Asas caruman ---
-  let gajiKwsp = pelarasan.gajiPokokTerlaras.plus(elaunTetap).plus(elaunLain)
+  let gajiKwsp = pelarasan.wagesTerlaras.plus(elaunLain)
   if (CONFIG.KWSP_TERMASUK_OT) gajiKwsp = gajiKwsp.plus(jumlahOt)
   if (CONFIG.KWSP_TERMASUK_ENCASHMENT_AL) gajiKwsp = gajiKwsp.plus(pelarasan.bayaranEncashmentAl)
 
-  let gajiPerkeso = pelarasan.gajiPokokTerlaras.plus(elaunTetap)
+  let gajiPerkeso = pelarasan.wagesTerlaras
   if (CONFIG.PERKESO_TERMASUK_OT) gajiPerkeso = gajiPerkeso.plus(jumlahOt)
   const gajiBerinsurans = min(gajiPerkeso, CONFIG.SILING_GAJI_BERINSURANS)
 
@@ -410,7 +423,7 @@ export function kiraPayroll(input) {
     const saraanBiasa = bundar(gajiKasar.minus(saraanTambahan))
     let kwspBiasa = SIFAR
     if (layak_kwsp) {
-      let gajiKwspBiasa = pelarasan.gajiPokokTerlaras.plus(elaunTetap)
+      let gajiKwspBiasa = pelarasan.wagesTerlaras
       if (CONFIG.KWSP_TERMASUK_OT) gajiKwspBiasa = gajiKwspBiasa.plus(jumlahOt)
       kwspBiasa = kiraKwsp(bundar(gajiKwspBiasa))[1]
     }
@@ -453,14 +466,17 @@ export function kiraPayroll(input) {
     nama,
     sekatan_proses: sekatanProses,
     amaran,
-    kadar: { orp, hrp, layak_ot: layakOt },
+    kadar: { asas_wages: asasWages, orp, hrp, layak_ot: layakOt },
     pendapatan: {
       gaji_pokok: bundar(gp),
       tolak_masuk_keluar: pelarasan.tolakMasukKeluar,
       tolak_upl: pelarasan.tolakUpl,
       tolak_absent: pelarasan.tolakAbsent,
-      gaji_pokok_terlaras: pelarasan.gajiPokokTerlaras,
+      tolak_cuti_umum_hilang: pelarasan.tolakCutiUmumHilang,
+      hari_cuti_umum_hilang: cutiUmumHilang.toString(),
       elaun_tetap: bundar(elaunTetap),
+      // Gaji pokok + elaun tetap selepas semua potongan di atas (prorata, UPL, ABSENT, s60D(2)).
+      wages_terlaras: pelarasan.wagesTerlaras,
       elaun_lain_atau_bonus: bundar(elaunLain),
       ot_hari_biasa: bayaranOtBiasa,
       ot_hari_rehat_dan_cuti_umum: bayaranRehatUmum,
@@ -503,6 +519,7 @@ export function janaSlipTeks(hasil) {
     baris('Gaji pokok', p.gaji_pokok),
     baris('Tolak UPL', p.tolak_upl, true),
     ...(Number(p.tolak_absent || 0) ? [baris('Tolak ABSENT', p.tolak_absent, true)] : []),
+    ...(Number(p.tolak_cuti_umum_hilang || 0) ? [baris(`Tolak cuti umum s60D(2) (${Number(p.hari_cuti_umum_hilang)} hari)`, p.tolak_cuti_umum_hilang, true)] : []),
     baris('Tolak masuk/keluar', p.tolak_masuk_keluar, true),
     baris('Elaun tetap', p.elaun_tetap),
     baris('Elaun lain / bonus', p.elaun_lain_atau_bonus),

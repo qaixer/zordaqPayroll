@@ -37,18 +37,28 @@ Kebergantungan dua hala (workshop guna table payroll):
 - Hari ada clock-in tanpa clock-out (atau rekod tak berpasangan) → masuk `problems`, tiada OT sehingga admin betulkan attendance di workshop dan kira semula.
 - Kelayakan OT dua lapis:
   1. `payroll_employees.layak_ot` (diset admin, default `false`). Jika `false`, tiada OT langsung, termasuk bayaran hari rehat & cuti umum.
-  2. Enjin: layak statutori hanya jika gaji ≤ RM4,000 (`HAD_KELAYAKAN_OT_RM`) **atau** `is_manual_worker`. Jika tidak layak, OT tidak dibayar dan amaran dipaparkan.
+  2. Enjin: layak statutori hanya jika **wages (gaji pokok + elaun tetap)** ≤ RM4,000 (`HAD_KELAYAKAN_OT_RM`, Jadual Pertama para 1A & 3) **atau** `is_manual_worker`. Jika tidak layak, OT tidak dibayar dan amaran dipaparkan.
+- **Asas ORP = "wages" bulanan = gaji pokok + elaun tetap** (`payroll_employees.fixed_allowance`, Akta Kerja s2 & s60I(1)(a)). ORP = wages ÷ 26, HRP = ORP ÷ jam normal. Dipakai untuk OT, hari rehat, cuti umum, encashment AL dan potongan s60D(2). `elaun_lain_atau_bonus` **di luar** ORP dan had RM4,000. Gaji minimum masih disemak pada gaji pokok.
 - Pembahagi ORP = 26.
 
 **Bulan gaji**
 - Gaji dibayar pada **28hb** bulan gaji (`payroll_runs.pay_date`, boleh ubah per run jika 28hb jatuh hari rehat/cuti umum).
-- Gaji pokok & pro-rata (staff baru masuk / berhenti) ikut bulan gaji. **OT, hari rehat, cuti umum, UPL dan ABSENT diambil dari bulan sebelumnya** (`previousMonth`). Potongan UPL guna kadar harian bulan UPL itu diambil.
+- Gaji pokok & pro-rata (staff baru masuk / berhenti) ikut bulan gaji. **Prorata s18A (masuk/berhenti, UPL, ABSENT) guna wages = gaji pokok + elaun tetap** (keputusan Paan, 17 Dis 2026), jadi elaun tetap diprorata sekali. **OT, hari rehat, cuti umum, UPL dan ABSENT diambil dari bulan sebelumnya** (`previousMonth`). Potongan UPL guna kadar harian bulan UPL itu diambil.
 
 **ABSENT (tidak hadir tanpa kebenaran, s18A)** (`summarizeAbsences` dalam `month.js`)
-- Gaji tidak diperoleh, BUKAN potongan s24, tiada denda. Formula sama dengan UPL: gaji pokok ÷ hari kalendar bulan ABSENT × hari. Diambil dari bulan sebelumnya (`previousMonth`). Input enjin `hari_absent`, output `tolak_absent` (baris berasingan dari UPL). Kesan KWSP/PERKESO/SIP/PCB sama seperti UPL.
+- Gaji tidak diperoleh, BUKAN potongan s24, tiada denda. Formula sama dengan UPL: wages (gaji pokok + elaun tetap) ÷ hari kalendar bulan ABSENT × hari. Diambil dari bulan sebelumnya (`previousMonth`). Input enjin `hari_absent`, output `tolak_absent` (baris berasingan dari UPL). Kesan KWSP/PERKESO/SIP/PCB sama seperti UPL.
 - Tidak dipotong (masuk `problems`): tarikh ada clock-in, cuti Approved (UPL = kira sekali sebagai UPL; MC/AL bergaji), Ahad/cuti umum, luar `date_joined..date_left`.
 - Lebih 2 hari bekerja berturut-turut → amaran "Check AWOL process (s15(2))" sahaja.
 - ABSENT berubah selepas run finalise → nota sahaja, pelarasan dalam run bulan berikutnya. Jangan bypass kunci.
+
+**Hilang bayaran cuti umum (s60D(2))** (`detectHolidayPayForfeits` dalam `month.js`)
+- Dikesan: ABSENT **sah** (seperti `summarizeAbsences` kira) pada hari bekerja tepat sebelum atau selepas cuti umum / blok cuti umum berturut-turut (Ahad dan cuti umum lain dilangkau, Ahad di tengah tak putuskan blok). UPL/MC/AL Approved bukan ABSENT. Semua tarikh `payroll_public_holidays` dikira (termasuk cuti ganti).
+- Tidak di-flag: cuti umum yang staff clock-in, cuti umum jatuh Ahad (hari gantinya yang di-flag), luar `date_joined..date_left`.
+- Cuti umum ikut bulan variabel (`previousMonth`); ABSENT dibaca dari tetingkap ±14 hari (`holidayWindow`), jadi ABSENT 31 Dis + cuti umum 1 Jan dikesan dalam run Januari. Blok merentas bulan: setiap run tolak tarikh dalam bulannya sahaja.
+- **Terpakai kepada semua staff**, termasuk wages > RM4,000 bukan manual (Jadual Pertama para 1A cuma kecualikan s60D(3) dan (4); keputusan Paan 17 Dis 2026: ikut akta).
+- "Alasan munasabah" = keputusan Paan, bukan automatik. Checkbox per cuti umum dalam ItemEditor, disimpan `payroll_items.inputs.adjustments.cuti_umum_hilang` (tarikh). Default tidak ditanda = dibayar penuh. Tarikh yang tidak dikesan diabaikan (`forfeitedHolidayDates`).
+- Kiraan: ORP (2 t.p.) × hari ditanda. Input enjin `hari_cuti_umum_hilang`, output `tolak_cuti_umum_hilang`, baris slip "Holiday pay forfeited – s60D(2)". Gaji kasar turun, jadi KWSP/PERKESO/SIP/PCB ikut (sama macam UPL/ABSENT).
+- Flag berubah selepas kira: draft wajib Recalculate sebelum finalise; finalised = nota sahaja, pelarasan bulan berikutnya.
 
 **Caruman & cukai**
 - PCB ikut *Spesifikasi Kaedah Pengiraan Berkomputer PCB 2026* LHDN (`pcb_lhdn.js`), dengan ΣY/ΣK/X terkumpul dari run **finalised** sahaja dalam tahun yang sama. Jadi run mesti difinalise ikut turutan bulan.
