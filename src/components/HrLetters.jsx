@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Ban, FileSignature, Printer } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { LANGUAGE_LABEL, LETTER_TYPE_LABEL, defaultFields, letterChoices, letterFields, renderLetter, toLetterRow } from '../lib/hr/letters.js'
-import { contractLetterChoices, contractLetterFields, defaultContractFields, renderContractLetter, toContractLetterRow } from '../lib/hr/contractLetters.js'
+import { contractLetterChoices, contractLetterFields, defaultContractFields, renderContractLetter, templateValues, toContractLetterRow } from '../lib/hr/contractLetters.js'
 import { chainRisk } from '../lib/hr/contracts.js'
 import { printLetter } from '../lib/hr/letterPrint.js'
 import { loadCompany, loadSignatory } from './CompanySettings'
@@ -43,13 +43,21 @@ function LetterManager({ source, deps }) {
   const choice = form && choices.find((c) => c.key === form.key)
   const rendered = useMemo(() => (form && choice && company ? source.render({ choice, form, company, letters }) : null), [form, choice, company, letters, source])
   const setField = (key) => (event) => setForm((prev) => ({ ...prev, fields: { ...prev.fields, [key]: event.target.value } }))
+  const templates = (choice && source.templatesFor?.(choice)) || null
+  const templateById = (id) => templates?.find((t) => t.id === id)
   const setLang = (lang) => setForm((prev) => {
-    // Switch the language defaults too (e.g. "5.00 petang" -> "5.00 pm") unless the admin changed them.
-    const before = source.defaults(choice, prev.lang)
-    const after = source.defaults(choice, lang)
-    const fields = Object.fromEntries(Object.entries(prev.fields).map(([k, v]) => [k, v === before[k] ? after[k] : v]))
+    // Switch the language defaults too (e.g. "5.00 petang" -> "5.00 pm", job template BM -> EN) unless the admin changed them.
+    const before = { ...source.defaults(choice, prev.lang), ...templateValues(templateById(prev.templateId), prev.lang) }
+    const after = { ...source.defaults(choice, lang), ...templateValues(templateById(prev.templateId), lang) }
+    const fields = Object.fromEntries(Object.entries(prev.fields).map(([k, v]) => [k, k in before && v === before[k] ? after[k] : v]))
     return { ...prev, lang, fields }
   })
+  function applyTemplate(id) {
+    const t = templateById(id)
+    const filled = Object.entries(form.fields).some(([k, v]) => ['job_title', 'duties'].includes(k) && String(v || '').trim() && v !== templateValues(templateById(form.templateId), form.lang)[k])
+    if (t && filled && !window.confirm('Replace the job title and duties you typed with this template?')) return
+    setForm((prev) => ({ ...prev, templateId: id || null, fields: { ...prev.fields, ...(t ? templateValues(t, prev.lang) : {}) } }))
+  }
 
   async function save() {
     if (!rendered?.body) { setError(rendered?.problems.join(' ') || 'Not ready.'); return }
@@ -90,9 +98,9 @@ function LetterManager({ source, deps }) {
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Language"><Select value={form.lang} onChange={(e) => setLang(e.target.value)}>{Object.entries(LANGUAGE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></Field>
           <Field label="Letter date"><Input type="date" value={form.letterDate} onChange={(e) => setForm((p) => ({ ...p, letterDate: e.target.value }))} /></Field>
-          <div />
+          {templates ? <Field label="Job template" hint={templates.length ? 'Fills job title and duties; you can still edit them.' : 'No templates yet: add them in HR → Job templates.'}><Select value={form.templateId || ''} onChange={(e) => applyTemplate(e.target.value)}><option value="">None</option>{templates.map((t) => <option key={t.id} value={t.id}>{t.title_ms}{t.title_en ? ` / ${t.title_en}` : ''}</option>)}</Select></Field> : <div />}
           {fields.map((f) => <div key={f.key} className={f.multiline ? 'sm:col-span-3' : ''}><Field label={`${f.label}${f.required ? '' : ' (optional)'}`} hint={f.hint}>{f.multiline
-            ? <textarea rows={3} value={form.fields[f.key] || ''} onChange={setField(f.key)} maxLength={500} className="w-full rounded-2xl border border-white/10 bg-ink/60 px-3.5 py-2.5 text-sm text-white outline-none focus:border-electric/70" />
+            ? <textarea rows={f.maxLength > 500 ? 8 : 3} value={form.fields[f.key] || ''} onChange={setField(f.key)} maxLength={f.maxLength || 500} className="w-full rounded-2xl border border-white/10 bg-ink/60 px-3.5 py-2.5 text-sm text-white outline-none focus:border-electric/70" />
             : <Input type={f.type || 'text'} inputMode={f.money ? 'decimal' : undefined} value={form.fields[f.key] || ''} onChange={setField(f.key)} maxLength={500} />}</Field></div>)}
           <Field label="Signed by (name)" hint="Default from Company. Blank = line to sign and write by hand."><Input value={form.signatory.name} maxLength={120} onChange={(e) => setForm((p) => ({ ...p, signatory: { ...p.signatory, name: e.target.value } }))} /></Field>
           <Field label="Signed by (designation)"><Input value={form.signatory.title} maxLength={120} onChange={(e) => setForm((p) => ({ ...p, signatory: { ...p.signatory, title: e.target.value } }))} /></Field>
@@ -130,6 +138,11 @@ export function CaseLetters({ caseRow, person, profile, events, allCases }) {
 /** Contract letters of one staff member (offer, renewal, contract ending, confirmation, intern agreement). */
 export function ContractLetters({ person, profile, contracts, allContracts }) {
   const byId = useMemo(() => Object.fromEntries(contracts.map((c) => [c.id, c])), [contracts])
+  const [templates, setTemplates] = useState([])
+  useEffect(() => {
+    // Missing table (migration not applied yet) = no template picker; the letter still works.
+    supabase.from('payroll_hr_job_templates').select('*').eq('active', true).order('sort_order').order('title_ms').then(({ data, error }) => setTemplates(error ? null : data || []))
+  }, [])
   const source = useMemo(() => ({
     migration: CONTRACT_MIGRATION,
     pickLabel: 'Generate a letter from a contract',
@@ -141,11 +154,12 @@ export function ContractLetters({ person, profile, contracts, allContracts }) {
     defaults: (choice, lang) => defaultContractFields(choice, byId[choice.contractId], lang, profile),
     render: ({ choice, form, company, letters }) => renderContractLetter({ choice, lang: form.lang, letterDate: form.letterDate, contract: byId[choice.contractId], allContracts, person, profile, company, signatory: form.signatory, fields: form.fields, letters }),
     toRow: ({ choice, form, rendered }) => toContractLetterRow({ choice, lang: form.lang, letterDate: form.letterDate, rendered, fields: form.fields, signatory: form.signatory }),
+    templatesFor: (choice) => (choice.type === 'offer' && templates ? templates : null),
     highRisk: (choice) => {
       if (choice.type !== 'contract_end') return null
       const risk = chainRisk(byId[choice.contractId], allContracts)
       return risk ? 'High risk: this fixed-term chain has been renewed often or runs 2 years or more. For core workshop work the court may treat not renewing as dismissal. Talk to JTK or a lawyer before sending.' : 'Send at least 30 days before the contract ends.'
     },
-  }), [contracts, allContracts, byId, person, profile])
+  }), [contracts, allContracts, byId, person, profile, templates])
   return <LetterManager source={source} deps={[person.id]} />
 }

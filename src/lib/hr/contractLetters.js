@@ -46,6 +46,7 @@ export function contractLetterFields(choice, contract) {
   const by = {
     offer: [
       job(true), address, allowance,
+      { key: 'duties', label: 'Duties (Appendix A)', hint: 'Optional. One duty per line, e.g. "Servis berkala dan diagnostik kenderaan". Printed as Appendix A after the acceptance; a line for other reasonable duties is added for you. Must be in the language of the letter.', multiline: true, maxLength: 3000 },
       ...(contract.contract_type === 'permanent' && contract.probation_end ? [{ key: 'notice_probation', label: 'Notice during probation (either party)', required: true, hint: 'E.g. "2 minggu" / "2 weeks". Must be in the language of the letter.' }] : []),
       { key: 'notice', label: contract.contract_type === 'permanent' ? (contract.probation_end ? 'Notice after confirmation (either party)' : 'Notice of termination (either party)') : 'Notice of early termination (either party)', required: true, hint: 'Default from the contract (notice days). Must be in the language of the letter.', noticeDefault: true },
       { key: 'accept_by', label: 'Return the signed copy by', required: true, type: 'date' },
@@ -110,6 +111,26 @@ function hours(company, lang) {
     ? `Isnin hingga Sabtu, ${clock(company.work_start, 'ms')} – ${clock(company.work_end, 'ms')} (rehat ${rest})`
     : `Monday to Saturday, ${clock(company.work_start, 'en')} – ${clock(company.work_end, 'en')} (${rest} break)`
 }
+/** Admin's duty lines -> clean list (leading bullets / numbers removed, blank lines dropped). */
+export function dutyLines(text) {
+  return String(text || '').split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*•·]|\d+[.)])\s*/, '').trim()).filter(Boolean)
+}
+function dutiesAppendix(lang, job, duties) {
+  const lines = dutyLines(duties)
+  if (!lines.length) return []
+  const other = lang === 'ms' ? 'Tugas lain yang munasabah berkaitan jawatan seperti diarahkan oleh pihak pengurusan dari semasa ke semasa.' : 'Other reasonable duties related to the position as directed by management from time to time.'
+  return [
+    '', '',
+    '======================================================================',
+    lang === 'ms' ? `LAMPIRAN A: SKOP TUGAS (${job.toUpperCase()})` : `APPENDIX A: SCOPE OF DUTIES (${job.toUpperCase()})`,
+    '',
+    lang === 'ms' ? 'Tugas utama jawatan ini termasuk:' : 'The main duties of this position include:',
+    '',
+    ...[...lines, other].map((l, i) => `${i + 1}. ${l}`),
+    '',
+    lang === 'ms' ? 'Tandatangan Pekerja: _______________________   Tarikh: _______________________' : 'Employee Signature: _______________________   Date: _______________________',
+  ]
+}
 const numbered = (clauses) => clauses.filter(Boolean).flatMap((c, i) => [`${i + 1}. ${c}`, ''])
 
 const ACCEPT = {
@@ -136,6 +157,7 @@ function offerBody({ lang, contract, fields, company, person, profile }) {
     : (ms ? `Tempoh Notis Penamatan: Tempoh notis penamatan${perm ? '' : ' awal'} oleh mana-mana pihak ialah ${fields.notice.trim()} secara bertulis atau bayaran ganti notis mengikut kontrak dan peruntukan undang-undang yang terpakai.`
       : `Termination Notice: Notice of ${perm ? '' : 'early '}termination by either party is ${fields.notice.trim()} in writing or payment in lieu of notice in accordance with this contract and applicable law.`)
   const who = person.full_name
+  const hasDuties = dutyLines(fields.duties).length > 0
   if (ms) return {
     subject: `TAWARAN PEKERJAAN SEBAGAI ${job.toUpperCase()}`,
     lines: [
@@ -143,6 +165,7 @@ function offerBody({ lang, contract, fields, company, person, profile }) {
       `Merujuk kepada permohonan dan temu duga tuan/puan, ${co} ("Syarikat") dengan sukacitanya menawarkan jawatan ${job} kepada tuan/puan tertakluk kepada terma dan syarat berikut:`, '',
       ...numbered([
         `Tarikh Mula Berkhidmat: Tuan/Puan akan mula berkhidmat pada ${longDate(contract.start_date, 'ms')} ("Tarikh Mula").`,
+        hasDuties ? `Skop Tugas: Tugas tuan/puan adalah seperti di Lampiran A, dan tugas lain yang munasabah berkaitan jawatan seperti diarahkan oleh pihak pengurusan dari semasa ke semasa.` : null,
         period,
         `Waktu Kerja & Hari Rehat: Waktu kerja rasmi adalah ${hours(company, 'ms')}, Ahad hari rehat, tertakluk kepada jadual kerja yang tidak melebihi had berkanun yang terpakai di bawah Akta Kerja 1955 (Pindaan 2022) serta sekurang-kurangnya satu (1) hari rehat penuh setiap minggu.`,
         `Gaji & Elaun: Gaji pokok tuan/puan ialah ${rm(contract.monthly_pay)} sebulan${allowance}, dibayar pada 28hb setiap bulan melalui pindahan bank tertakluk kepada potongan berkanun (KWSP, PERKESO, SIP, PCB) dan potongan lain yang dibenarkan di sisi undang-undang.`,
@@ -153,7 +176,7 @@ function offerBody({ lang, contract, fields, company, person, profile }) {
       ]),
       `Sila kembalikan salinan surat ini yang telah ditandatangani sebelum atau pada ${longDate(fields.accept_by, 'ms')} sebagai tanda penerimaan tawaran.`,
     ],
-    ack: ACCEPT.ms(who, profile?.ic_no, 'dengan ini menerima tawaran pekerjaan di atas mengikut terma dan syarat yang dinyatakan.').map((l, i) => (i === 1 ? 'AKUAN PENERIMAAN TAWARAN' : l)),
+    ack: [...ACCEPT.ms(who, profile?.ic_no, 'dengan ini menerima tawaran pekerjaan di atas mengikut terma dan syarat yang dinyatakan.').map((l, i) => (i === 1 ? 'AKUAN PENERIMAAN TAWARAN' : l)), ...dutiesAppendix('ms', job, fields.duties)],
   }
   return {
     subject: `OFFER OF EMPLOYMENT AS ${job.toUpperCase()}`,
@@ -162,6 +185,7 @@ function offerBody({ lang, contract, fields, company, person, profile }) {
       `Further to your application and interview, ${co} ("the Company") is pleased to offer you the position of ${job} on the following terms and conditions:`, '',
       ...numbered([
         `Commencement Date: Your employment will commence on ${longDate(contract.start_date, 'en')} ("Commencement Date").`,
+        hasDuties ? 'Scope of Duties: Your duties are as set out in Appendix A, together with other reasonable duties related to the position as directed by management from time to time.' : null,
         period,
         `Working Hours & Rest Day: Your normal working hours are ${hours(company, 'en')}, with Sunday as the rest day, subject to schedules not exceeding statutory limits applicable under the Employment Act 1955 (Amendment 2022) and at least one (1) full rest day per week.`,
         `Salary & Allowances: Your basic salary is ${rm(contract.monthly_pay)} per month${allowance}, payable on the 28th of each month via bank transfer subject to statutory deductions (EPF, SOCSO, EIS, PCB) and other lawful deductions.`,
@@ -172,7 +196,7 @@ function offerBody({ lang, contract, fields, company, person, profile }) {
       ]),
       `Please return a signed copy of this letter on or before ${longDate(fields.accept_by, 'en')} to signify your acceptance.`,
     ],
-    ack: ACCEPT.en(who, profile?.ic_no, 'hereby accept the above offer of employment subject to the terms and conditions stated.').map((l, i) => (i === 1 ? 'ACCEPTANCE OF OFFER' : l)),
+    ack: [...ACCEPT.en(who, profile?.ic_no, 'hereby accept the above offer of employment subject to the terms and conditions stated.').map((l, i) => (i === 1 ? 'ACCEPTANCE OF OFFER' : l)), ...dutiesAppendix('en', job, fields.duties)],
   }
 }
 
@@ -400,3 +424,12 @@ export function toContractLetterRow({ choice, lang, letterDate, rendered, fields
 }
 
 export { REF_TOKEN }
+
+/** Job template (payroll_hr_job_templates) -> offer letter fields in the letter's language. */
+export function templateValues(template, lang) {
+  if (!template) return {}
+  return {
+    job_title: lang === 'en' ? (template.title_en || template.title_ms) : template.title_ms,
+    duties: lang === 'en' ? (template.duties_en || '') : (template.duties_ms || ''),
+  }
+}
