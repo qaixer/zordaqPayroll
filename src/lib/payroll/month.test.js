@@ -370,6 +370,14 @@ test('holiday listed on a Sunday is not flagged; its substitute day is', () => {
   assert.deepEqual(detect({ absences: [absent('a', '2026-11-10')], holidays: ph('2026-11-08', '2026-11-09') }).dates, ['2026-11-09'])
 })
 
+test('holiday inside Approved UPL/MC/AL is not flagged (no double deduction)', () => {
+  // UPL Mon 9 - Thu 12 covers holiday Thu 12; ABSENT Fri 13. Holiday Tue 10 also covered.
+  const leaves = [{ staff_id: 'a', type: 'UPL', status: 'Approved', start_date: '2026-11-09', end_date: '2026-11-12' }]
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-13')], leaves, holidays: ph('2026-11-12') }).dates, [])
+  const mc = [{ staff_id: 'a', type: 'MC', status: 'Approved', start_date: '2026-11-10', end_date: '2026-11-10' }]
+  assert.deepEqual(detect({ absences: [absent('a', '2026-11-13')], leaves: mc, holidays: ph('2026-11-10', '2026-11-11', '2026-11-12') }).dates, ['2026-11-11', '2026-11-12'])
+})
+
 test('other staff ABSENT does not flag', () => {
   assert.deepEqual(detect({ absences: [absent('b', '2026-11-07')], holidays: ph('2026-11-09') }).dates, [])
 })

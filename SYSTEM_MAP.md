@@ -42,7 +42,7 @@ Edge function shared: `invite-staff`, `admin-update-password`
 **Attendance**
 | Table | Fungsi |
 |---|---|
-| `attendance` | Rekod clock in/out (type `in`/`out`), GPS lat/lng, distance_m, edited_by_admin, `source` (`app` = GPS wajib; `ai` = melalui MCP, lat/lng/distance_m NULL, check `attendance_gps_by_source`). Staff insert terus hanya `source='app'`; rekod `ai` hanya melalui RPC `attendance_clock_via_ai` (token OAuth ada `client_id`). Payroll baca `staff_id/type/timestamp` sahaja — rekod `ai` dikira sama |
+| `attendance` | Rekod clock in/out (type `in`/`out`), GPS lat/lng, distance_m, edited_by_admin, `source` (`app` = GPS wajib; `ai` = melalui MCP, lat/lng/distance_m NULL, check `attendance_gps_by_source`). Staff insert terus hanya `source='app'`; rekod `ai` hanya melalui RPC `attendance_clock_via_ai` (token OAuth ada `client_id`). Payroll baca `id/staff_id/type/timestamp` sahaja (id untuk susunan halaman) — rekod `ai` dikira sama |
 | `attendance_audit_log` | Log setiap edit attendance oleh admin (wajib ada reason) |
 | `settings` | Satu baris (id=1): lokasi GPS bengkel (`workshop_lat`, `workshop_lng`) & `radius_m` untuk clock-in |
 

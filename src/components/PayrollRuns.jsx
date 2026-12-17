@@ -17,6 +17,20 @@ const formatDay = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en
 /** OT, rest day, public holiday, UPL and ABSENT are taken from the month before the pay month (salary paid on the 28th). */
 const variablesMonthOf = (run) => previousMonth(run.period.slice(0, 7))
 
+/**
+ * All rows of a query, 1,000 at a time (PostgREST caps a response at max_rows, 1,000 by default, whatever
+ * `.limit()` asks for). `build` returns a fresh query with a stable order each time.
+ */
+async function fetchAll(build, pageSize = 1000) {
+  const rows = []
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await build().range(from, from + pageSize - 1)
+    if (error) return { data: null, error }
+    rows.push(...(data || []))
+    if (!data || data.length < pageSize) return { data: rows, error: null }
+  }
+}
+
 /** Runs the engine and shapes a payroll_items row. */
 function computeItem({ runId, person, profile, month, uplDays, absentDays = 0, summary, adjustments, pcbYtd }) {
   // s60D(2): only holidays detected for this item can be forfeited; drop any other ticked date before saving.
@@ -178,10 +192,10 @@ export default function PayrollRuns({ staff, profiles }) {
     // Leave: all Approved types (UPL is counted by countUplDays; MC/AL are needed to skip ABSENT on paid leave).
     // ABSENT: workshop table attendance_absences, read only, active rows (status 'absent') only.
     const [att, leaves, hols, abs] = await Promise.all([
-      supabase.from('attendance').select('staff_id, type, timestamp').gte('timestamp', from.toISOString()).lte('timestamp', to.toISOString()).limit(20000),
-      supabase.from('leave_requests').select('staff_id, type, status, start_date, end_date').eq('status', 'Approved').lte('start_date', win.to).gte('end_date', win.from),
+      fetchAll(() => supabase.from('attendance').select('id, staff_id, type, timestamp').gte('timestamp', from.toISOString()).lte('timestamp', to.toISOString()).order('timestamp').order('id')),
+      fetchAll(() => supabase.from('leave_requests').select('id, staff_id, type, status, start_date, end_date').eq('status', 'Approved').lte('start_date', win.to).gte('end_date', win.from).order('id')),
       supabase.from('payroll_public_holidays').select('holiday_date, name, verified').gte('holiday_date', win.from).lte('holiday_date', win.to),
-      supabase.from('attendance_absences').select('staff_id, absence_date, status').eq('status', 'absent').gte('absence_date', win.from).lte('absence_date', win.to).limit(20000),
+      fetchAll(() => supabase.from('attendance_absences').select('id, staff_id, absence_date, status').eq('status', 'absent').gte('absence_date', win.from).lte('absence_date', win.to).order('id')),
     ])
     const loadError = att.error || leaves.error || hols.error || abs.error
     if (loadError) throw new Error(loadError.message)

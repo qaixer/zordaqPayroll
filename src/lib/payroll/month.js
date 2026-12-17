@@ -234,7 +234,7 @@ export function holidayWindow(month) {
  * not break the run). Only valid ABSENT dates count (as `summarizeAbsences` would deduct them); Approved UPL/MC/AL do
  * not. Applies to every staff member: the First Schedule (para 1A) only excludes s60D(3) and (4) above RM4,000.
  * Flags each holiday of the block that falls in `month`, inside the employment dates, not on a rest day (its
- * substitute day carries the pay) and without a clock-in. Whether there was a reasonable excuse is the admin's call.
+ * substitute day carries the pay), not inside Approved leave and without a clock-in. Whether there was a reasonable excuse is the admin's call.
  * `holidays`: [{ holiday_date, name }] covering at least `holidayWindow(month)`; absences/attendance/leaves likewise.
  */
 export function detectHolidayPayForfeits({ absences = [], attendance = [], leaves = [], holidays = [], staffId, month, profile = {}, restDay = REST_DAY }) {
@@ -272,7 +272,9 @@ export function detectHolidayPayForfeits({ absences = [], attendance = [], leave
     const absentDates = [before, after].filter((d) => valid.has(d))
     if (!absentDates.length) continue
     for (const date of block) {
-      if (date < start || date > end || !employed(date) || dayOfWeek(date) === restDay || clockIns.has(date)) continue
+      // A holiday inside Approved leave is not flagged: UPL already leaves it unpaid (calendar days), and for MC/AL
+      // s60D(1B) gives a substitute day instead.
+      if (date < start || date > end || !employed(date) || dayOfWeek(date) === restDay || clockIns.has(date) || leaveOn(leaves, staffId, date)) continue
       flags.push({ date, name: names.get(date) || '', absent_dates: absentDates, block_from: block[0], block_to: block[block.length - 1] })
     }
   }
