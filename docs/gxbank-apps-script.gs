@@ -6,6 +6,10 @@
  * last 3 days to the edge function
  * payroll-gxbank-ingest. The server ignores emails it already has, so sending twice is safe.
  *
+ * After all emails are sent, only those the server confirms are stored (stored_ids) are moved to
+ * Gmail Trash (Gmail empties Trash after 30 days, so a mistake can be undone within that time).
+ * Emails the server could not read (unknown format) stay in the inbox for checking.
+ *
  * Setup (once):
  * 1. script.google.com > New project > paste this file.
  *    Project Settings > Time zone: (GMT+08:00) Kuala Lumpur, so 10 PM means Malaysia time.
@@ -41,13 +45,16 @@ function sendSince_(window) {
     var threads = GmailApp.search(query, start, 100)
     threads.forEach(function (thread) {
       thread.getMessages().forEach(function (m) {
-        if (m.getFrom().indexOf('alerts@gxbank.my') === -1) return
+        if (m.isInTrash() || m.getFrom().indexOf('alerts@gxbank.my') === -1) return
         emails.push({ id: m.getId(), subject: m.getSubject(), date: m.getDate().toISOString(), body: m.getPlainBody() })
       })
     })
     if (threads.length < 100) break
   }
 
+  // Pass 1: send everything. Pass 2: trash only what the server confirms is stored.
+  var stored = []
+  var unreadable = 0
   for (var i = 0; i < emails.length; i += 200) {
     var res = UrlFetchApp.fetch(url, {
       method: 'post',
@@ -58,5 +65,18 @@ function sendSince_(window) {
     })
     if (res.getResponseCode() !== 200) throw new Error('Ingest failed: HTTP ' + res.getResponseCode() + ' ' + res.getContentText())
     console.log(res.getContentText())
+    var result = JSON.parse(res.getContentText())
+    stored = stored.concat(result.stored_ids || [])   // older server without stored_ids: trash nothing
+    unreadable += (result.unparsed || []).length
   }
+
+  var trashed = 0
+  for (var j = 0; j < stored.length; j += 100) {
+    var batch = stored.slice(j, j + 100).map(function (id) {
+      try { return GmailApp.getMessageById(id) } catch (err) { return null }
+    }).filter(function (m) { return m && !m.isInTrash() })
+    if (!batch.length) continue
+    try { GmailApp.moveMessagesToTrash(batch); trashed += batch.length } catch (err) { console.log('Trash failed for a batch: ' + err) }
+  }
+  console.log('Moved to Trash: ' + trashed + (unreadable ? ', left in inbox (unreadable): ' + unreadable : ''))
 }
