@@ -8,7 +8,7 @@ description: Peraturan HR Malaysia (Akta Kerja 1955 pindaan 2022) dan sempadan s
 Skill ini untuk sub-modul **HR di bawah modul payroll** (repo `zordaq-payroll`).
 Bengkel di Skudai, Johor, jadi **Akta Kerja 1955 (Semenanjung)** terpakai. Bukan Ordinan Buruh Sabah/Sarawak.
 
-> **Nota (17 Dis 2026):** `references/aliran-hr.md` dan `references/templat-surat.md` sudah ada dalam repo. HR Fasa 2 (tatatertib, dokumen, audit) dibina ikut `aliran-hr.md` bahagian 2. Jana surat dari templat = Fasa 3 (belum dibina).
+> **Nota (17 Dis 2026):** `references/aliran-hr.md` dan `references/templat-surat.md` sudah ada dalam repo. HR Fasa 2 (tatatertib, dokumen, audit) dibina ikut `aliran-hr.md` bahagian 2. HR Fasa 3 (18 Dis 2026): jana surat dari templat (show cause, amaran, notis DI, keputusan DI, penamatan; `templat-surat.md` bahagian 11–13) dan potongan gantung kerja s14 dalam enjin gaji (lihat CLAUDE.md payroll).
 
 ## Cara guna (ikut turutan)
 

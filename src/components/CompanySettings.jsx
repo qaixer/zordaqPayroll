@@ -14,6 +14,39 @@ export async function loadCompany() {
   return { company }
 }
 
+/**
+ * Default signatory for HR letters (payroll_company.signatory_name/title, migration 20261218100000).
+ * Loaded on its own so payslips keep working before that migration is applied. Empty when not set.
+ */
+export async function loadSignatory() {
+  const { data, error } = await supabase.from('payroll_company').select('signatory_name, signatory_title').eq('id', 1).maybeSingle()
+  if (error) return { name: '', title: '', error }
+  return { name: data?.signatory_name || '', title: data?.signatory_title || '' }
+}
+
+function SignatoryCard() {
+  const [form, setForm] = useState({ name: '', title: '' })
+  const [state, setState] = useState({ loading: true, unavailable: false, error: '', notice: '', busy: false })
+  useEffect(() => { loadSignatory().then((r) => { setForm({ name: r.name, title: r.title }); setState((s) => ({ ...s, loading: false, unavailable: Boolean(r.error) })) }) }, [])
+  async function save(event) {
+    event.preventDefault()
+    setState((s) => ({ ...s, busy: true, error: '', notice: '' }))
+    const { error } = await supabase.from('payroll_company').update({ signatory_name: form.name.trim() || null, signatory_title: form.title.trim() || null }).eq('id', 1)
+    setState((s) => ({ ...s, busy: false, error: error ? error.message : '', notice: error ? '' : 'Saved. New letters use this signatory by default.' }))
+  }
+  return <Card>
+    <h3 className="font-bold text-white">HR letter signatory</h3>
+    <p className="mt-1 text-sm text-slate-500">Name and designation printed under the signature line of HR letters. Leave blank to write them by hand. Can be changed per letter.</p>
+    {state.loading ? <div className="mt-4 text-sm text-slate-500">Loading…</div> : state.unavailable ? <div className="mt-4 rounded-2xl border border-ember/20 bg-ember/10 p-3 text-sm text-ember">Needs the database update (migration 20261218100000_payroll_hr_letters.sql).</div> : <form onSubmit={save} className="mt-4 grid gap-4 sm:grid-cols-2">
+      <Field label="Name"><Input maxLength={120} value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} /></Field>
+      <Field label="Designation"><Input maxLength={120} value={form.title} onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))} /></Field>
+      {state.error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100 sm:col-span-2">{state.error}</div>}
+      {state.notice && <div className="rounded-2xl border border-lime/20 bg-lime/10 p-3 text-sm text-lime sm:col-span-2">{state.notice}</div>}
+      <div className="sm:col-span-2"><Button disabled={state.busy}><Check size={16} /> {state.busy ? 'Saving…' : 'Save signatory'}</Button></div>
+    </form>}
+  </Card>
+}
+
 export default function CompanySettings({ onSaved }) {
   const [form, setForm] = useState(EMPTY_COMPANY)
   const [loading, setLoading] = useState(true)
@@ -55,6 +88,7 @@ export default function CompanySettings({ onSaved }) {
         <Button disabled={busy}><Check size={16} /> {busy ? 'Saving…' : 'Save'}</Button>
       </form>}
     </Card>
-    <Card><h3 className="font-bold text-white">Preview</h3><div className="mt-4 rounded-2xl bg-white p-4 text-[12px] leading-snug text-black"><div className="text-[16px] font-extrabold">{form.company_name || '—'}</div>{form.ssm_no && <div className="text-[#555]">SSM: {form.ssm_no}</div>}{form.address && <div className="whitespace-pre-line text-[#555]">{form.address}</div>}{(form.phone || form.email) && <div className="text-[#555]">{[form.phone, form.email].filter(Boolean).join(' · ')}</div>}<div className="mt-2 border-t-2 border-black pt-1 text-[#555]">Payslip · Month Year</div></div></Card>
+    <div className="grid content-start gap-5"><Card><h3 className="font-bold text-white">Preview</h3><div className="mt-4 rounded-2xl bg-white p-4 text-[12px] leading-snug text-black"><div className="text-[16px] font-extrabold">{form.company_name || '—'}</div>{form.ssm_no && <div className="text-[#555]">SSM: {form.ssm_no}</div>}{form.address && <div className="whitespace-pre-line text-[#555]">{form.address}</div>}{(form.phone || form.email) && <div className="text-[#555]">{[form.phone, form.email].filter(Boolean).join(' · ')}</div>}<div className="mt-2 border-t-2 border-black pt-1 text-[#555]">Payslip · Month Year</div></div></Card>
+    <SignatoryCard /></div>
   </div>
 }

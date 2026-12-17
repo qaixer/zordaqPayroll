@@ -60,6 +60,18 @@ Kebergantungan dua hala (workshop guna table payroll):
 - Kiraan: ORP (2 t.p.) × hari ditanda. Input enjin `hari_cuti_umum_hilang`, output `tolak_cuti_umum_hilang`, baris slip "Holiday pay forfeited – s60D(2)". Gaji kasar turun, jadi KWSP/PERKESO/SIP/PCB ikut (sama macam UPL/ABSENT).
 - Flag berubah selepas kira: draft wajib Recalculate sebelum finalise; finalised = nota sahaja, pelarasan bulan berikutnya.
 
+**Gantung kerja s14 (HR Fasa 3)** (`summarizeSuspensions`, `pendingWageRestorations` dalam `month.js`; keputusan Paan 17 Dis 2026)
+- Sumber: `payroll_hr_case_events` jenis `suspension` (live). Gantung siasatan s14(2) (≥ 50% bayar) dan hukuman s14(1)(c) (0%, ≤ 14 hari) kurangkan gaji kasar, jadi KWSP/PERKESO/SIP/PCB ikut (sama macam UPL/ABSENT).
+- Formula: wages (gaji pokok + elaun tetap) ÷ **hari kalendar** bulan gantung × hari gantung (termasuk Ahad/cuti umum) × (100% − % dibayar). Satu baris per kes (`tolak_gantung_butiran`), dibundar per kes. Diambil dari bulan sebelumnya (`previousMonth`).
+- Tidak dipotong (masuk `problems`): hari UPL Approved atau ABSENT sah (sudah tidak dibayar, jangan potong dua kali), hari ada clock-in, luar `date_joined..date_left`, hari yang sudah diliputi entri gantung lain (% bayar terendah dipakai).
+- Bila kes ada `wages_restored` (siasatan tiada salah laku): hari gantung siasatan yang belum dipotong tidak dipotong; jumlah yang sudah dipotong dalam run **finalised** dicadang dalam run draft seterusnya, Paan tanda dalam Review (`adjustments.gantung_dipulang`). Baris "Wages restored – s14(2)" masuk gaji kasar, KWSP, PERKESO/SIP dan PCB sebagai saraan tambahan (Yt) — `[ANDAIAN]`, belum disahkan KWSP/PERKESO/LHDN. Gantung hukuman tidak dipulangkan.
+- Gantung berubah selepas kira: draft wajib Recalculate sebelum finalise; finalised = nota sahaja, pelarasan bulan berikutnya.
+
+**Surat HR (HR Fasa 3)** (`src/lib/hr/letters.js`, table `payroll_hr_letters`)
+- Jana dari rekod kes + templat `templat-surat.md` (BM/EN): show cause, amaran, notis DI, keputusan selepas DI, penamatan. Dicetak, ditandatangan tangan, salinan bertandatangan diupload sebagai dokumen kes.
+- Jangan reka: syarikat dari `payroll_company` (alamat wajib), staff dari `profiles`/`payroll_employees`, fakta dari kes. Penandatangan/jawatan/alamat staff kosong = garisan untuk isi tangan.
+- Surat penamatan hanya untuk kes ditutup sebagai `dismissal`/`terminated_with_notice`/`terminated_s15_2` (DB guard pun tolak). Surat disimpan append-only; cetak semula guna teks yang disimpan, bukan jana semula.
+
 **Caruman & cukai**
 - PCB ikut *Spesifikasi Kaedah Pengiraan Berkomputer PCB 2026* LHDN (`pcb_lhdn.js`), dengan ΣY/ΣK/X terkumpul dari run **finalised** sahaja dalam tahun yang sama. Jadi run mesti difinalise ikut turutan bulan.
 - KWSP: pekerja 11%, majikan 13% (≤ RM5,000) / 12%. PERKESO & SIP guna jadual dalam `jadual_perkeso_sip.js`, siling RM6,000. Jadual ini disahkan oleh Paan pada 6 Dis 2026 (`JADUAL_PERLU_DISAHKAN = false`). Jika jadual dikemas kini, set semula ke `true` sehingga Paan sahkan.
@@ -83,7 +95,7 @@ Kebergantungan dua hala (workshop guna table payroll):
 ## Kod
 - Semua kiraan wang guna `decimal.js`. Jangan guna arithmetic `Number` biasa untuk wang.
 - Enjin: `src/lib/payroll/payroll_engine.js` (nama input/output dalam Bahasa Melayu). Agregasi bulanan: `month.js` (fungsi tulen, tiada Supabase).
-- Ujian: `node src/lib/payroll/month.test.js`, `node src/lib/payroll/meal.test.js`, `node src/lib/payroll/meal_ledger.test.js`, `node src/lib/hr/contracts.test.js`, `node src/lib/hr/discipline.test.js` dan `node supabase/functions/payroll-gxbank-ingest/parse.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
+- Ujian: `node src/lib/payroll/month.test.js`, `node src/lib/payroll/meal.test.js`, `node src/lib/payroll/meal_ledger.test.js`, `node src/lib/hr/contracts.test.js`, `node src/lib/hr/discipline.test.js`, `node src/lib/hr/letters.test.js` dan `node supabase/functions/payroll-gxbank-ingest/parse.test.js`. Jalankan selepas ubah logik pengiraan, dan tambah ujian untuk peraturan baru.
 
 ## Cara kerja
 - Perubahan kod & database dibuat dari PC Paan guna Claude Code supaya live & local selari.

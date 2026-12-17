@@ -17,7 +17,7 @@ export default function HrPage({ staff, profiles }) {
   return <div className="grid gap-5">
     <div className="flex gap-2 overflow-x-auto">{TABS.map((t) => <button key={t.id} onClick={() => setTab(t.id)} className={`flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-sm font-bold transition ${tab === t.id ? 'bg-white text-ink' : 'bg-white/5 text-slate-300 hover:bg-white/10'}`}><t.icon size={15} /> {t.label}</button>)}</div>
     {tab === 'contracts' && <HrContracts staff={staff} profiles={profiles} />}
-    {tab === 'discipline' && <HrDiscipline staff={staff} />}
+    {tab === 'discipline' && <HrDiscipline staff={staff} profiles={profiles} />}
     {tab === 'documents' && <HrDocuments staff={staff} />}
     {tab === 'audit' && <HrAudit staff={staff} />}
   </div>
